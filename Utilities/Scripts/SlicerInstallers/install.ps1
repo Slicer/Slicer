@@ -38,7 +38,7 @@
                              channels, so SLICER_RELEASE_TYPE is ignored;
                              cannot be combined with SLICER_VERSION
         SLICER_INSTALL_DIR   install directory (default: the installer's default,
-                             %LOCALAPPDATA%\NA-MIC). Use an ASCII-only path.
+                             %LOCALAPPDATA%\slicer.org). Use an ASCII-only path.
         SLICER_IF_EXISTING   what to do when that version is already installed:
                              prompt (default) | abort | reinstall | uninstall
         SLICER_NONINTERACTIVE  set (to any value) to never prompt, for automations
@@ -511,30 +511,77 @@ function Get-InstalledSlicer {
     Get-ItemProperty $keys -ErrorAction SilentlyContinue |
         Where-Object { $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -like '*Slicer*' } |
         ForEach-Object {
+            $location = if ($_.PSObject.Properties['InstallLocation'] -and $_.InstallLocation) { [string]$_.InstallLocation }
+                        else { Get-RecordedInstallDir -Entry $_ }
             [pscustomobject]@{
                 Name                 = [string]$_.DisplayName
                 Version              = if ($_.PSObject.Properties['DisplayVersion'])       { [string]$_.DisplayVersion }       else { '' }
-                Location             = if ($_.PSObject.Properties['InstallLocation'])      { [string]$_.InstallLocation }      else { '' }
+                Location             = $location
                 UninstallString      = if ($_.PSObject.Properties['UninstallString'])      { [string]$_.UninstallString }      else { '' }
                 QuietUninstallString = if ($_.PSObject.Properties['QuietUninstallString']) { [string]$_.QuietUninstallString } else { '' }
             }
         }
 }
 
-# The directory a given version occupies, found by looking where the installer
-# puts things. Backs up the registry, which may omit InstallLocation.
+# The directory an uninstall entry's installation occupies, as Slicer's installer
+# recorded it. The installer leaves InstallLocation out of the uninstall entry,
+# but it stores the directory it installed into as the default value of
+# Software\<Publisher>\<key>, where <key> is the uninstall entry's own key name
+# ("3D Slicer 5.12.4 (Win64)") and Publisher is the organization name it also
+# records ("slicer.org", "NA-MIC" before Slicer 5.4). Both keys go to the same
+# hive and registry view: HKCU for a per-user install, HKLM for an all-users one.
+# This names the directory wherever it is, one chosen at install time included,
+# so nothing has to be guessed from directory names.
 #
-# The name must *end* with the version, never merely contain it: while 5.12.0 is
-# unreleased its nightlies are named "Slicer 5.12.0-2026-01-01", and those are a
-# different build that we must not offer to overwrite.
+# Returns '' when there is no such value, or when the directory it names is gone.
+function Get-RecordedInstallDir {
+    param($Entry)
+    if (-not ($Entry.PSObject.Properties['Publisher'] -and $Entry.Publisher)) { return '' }
+    $marker = '\Microsoft\Windows\CurrentVersion\Uninstall\'
+    $path = [string]$Entry.PSPath
+    $at = $path.LastIndexOf($marker, [StringComparison]::OrdinalIgnoreCase)
+    if ($at -lt 0) { return '' }
+    $key = $path.Substring(0, $at) + '\' + [string]$Entry.Publisher + '\' + [string]$Entry.PSChildName
+    $values = Get-ItemProperty -LiteralPath $key -ErrorAction SilentlyContinue
+    if (-not ($values -and $values.PSObject.Properties['(default)'])) { return '' }
+    $dir = ([string]$values.'(default)').Trim('"').TrimEnd('\')
+    if ($dir -and (Test-Path -LiteralPath $dir -PathType Container)) { return $dir }
+    return ''
+}
+
+# The directory a given version occupies, found by looking where the installer
+# puts things. Backs up the registry, for an installation that has no entry there
+# or whose entry records no directory.
+#
+# The installer puts each version in "<display name> <version>" under its install
+# root. The root is %LOCALAPPDATA%\<organization name> for the packages
+# slicer.org publishes, where the organization is "slicer.org" since Slicer 5.4
+# and was "NA-MIC" before; and Program Files itself for a package built to install
+# for all users. The display name is "3D Slicer" since Slicer 5.10 and was
+# "Slicer" before.
+#
+# Only those exact names count. Program Files is shared with every other program,
+# where a looser pattern could match some other program's "Foo 5.12.4". And the
+# name must *end* with the version, never merely contain it: while 5.12.0 is
+# unreleased its nightlies are named "3D Slicer 5.12.0-2026-01-01", and those are
+# a different build that we must not offer to overwrite.
+#
+# And only a directory that still holds Slicer.exe: Slicer's uninstaller removes
+# just the files it installed, so it can leave the directory behind, and that
+# would otherwise pass for the installation forever after.
 function Find-SlicerInstallDir {
     param([string]$Version)
     if (-not $Version) { return '' }
-    foreach ($root in @((Join-Path $env:LOCALAPPDATA 'NA-MIC'), (Join-Path ${env:ProgramFiles} 'NA-MIC'))) {
-        if ($root -and (Test-Path $root)) {
-            $dir = Get-ChildItem -Path $root -Directory -ErrorAction SilentlyContinue |
-                   Where-Object { $_.Name -like "*$Version" } | Select-Object -First 1
-            if ($dir) { return $dir.FullName }
+    $roots = @(
+        (Join-Path $env:LOCALAPPDATA 'slicer.org'),
+        (Join-Path $env:LOCALAPPDATA 'NA-MIC'),
+        ${env:ProgramFiles}
+    )
+    foreach ($root in $roots) {
+        if (-not $root) { continue }
+        foreach ($name in @("3D Slicer $Version", "Slicer $Version")) {
+            $dir = Join-Path $root $name
+            if (Test-Path -LiteralPath (Join-Path $dir 'Slicer.exe') -PathType Leaf) { return $dir }
         }
     }
     return ''
@@ -603,6 +650,32 @@ function Remove-Shortcuts {
     }
 }
 
+# Take away the helper scripts Install-InnerTools wrote into an installation's
+# bin directory, once Slicer's uninstaller has removed the rest of it. The
+# uninstaller deletes only the files it installed itself, so these would
+# otherwise keep the installation directory around. Directories are removed
+# only when that leaves them empty, and nothing is touched while Slicer.exe is
+# still there. Best-effort.
+function Remove-InnerTools {
+    param([string]$InstallDir)
+    if (Test-Path -LiteralPath (Join-Path $InstallDir 'Slicer.exe')) { return }
+    $bin = Join-Path $InstallDir 'bin'
+    try {
+        foreach ($name in @('slicer-language.ps1', 'slicer-shortcuts.ps1')) {
+            $file = Join-Path $bin $name
+            if (Test-Path -LiteralPath $file -PathType Leaf) { Remove-Item -LiteralPath $file -Force }
+        }
+        foreach ($dir in @($bin, $InstallDir)) {
+            if ((Test-Path -LiteralPath $dir -PathType Container) -and
+                -not (Get-ChildItem -LiteralPath $dir -Force | Select-Object -First 1)) {
+                Remove-Item -LiteralPath $dir -Force
+            }
+        }
+    } catch {
+        Write-Warning "Could not remove the helper scripts from ${bin}: $($_.Exception.Message)"
+    }
+}
+
 # Run the registered uninstaller for an existing install and wait for it to
 # finish. Slicer's uninstaller is NSIS-based, so it takes /S for a silent run;
 # QuietUninstallString, when the registry records one, already includes it.
@@ -657,6 +730,7 @@ function Uninstall-Slicer {
     if ($proc.ExitCode -ne 0) {
         throw "Uninstaller exited with code $($proc.ExitCode)."
     }
+    if ($location) { Remove-InnerTools -InstallDir $location }
 }
 
 # Decide what to do about an installation of the version we are about to install.
@@ -1459,11 +1533,16 @@ try {
         throw "Installer exited with code $($proc.ExitCode)."
     }
 
-    # Locate the installed launcher so we can tell the user where it went.
-    $searchRoots = @()
-    if ($targetDir) { $searchRoots += $targetDir }
-    $searchRoots += (Join-Path $env:LOCALAPPDATA 'NA-MIC')
-    $searchRoots += (Join-Path ${env:ProgramFiles} 'NA-MIC')
+    # Locate the installed launcher so we can tell the user where it went: in the
+    # directory we asked for, or else in the one this version occupies, as the
+    # installer recorded it in the registry or, failing that, as its default
+    # directory. Not just anywhere under the install root, where versions live
+    # side by side and the first Slicer.exe found can belong to another one.
+    $installedDir = if ($targetDir) { $targetDir } else {
+        $installed = Find-SameVersionInstall -Version $version
+        if ($installed) { $installed.Location } else { '' }
+    }
+    $searchRoots = @($installedDir)
 
     $exe = $null
     foreach ($root in $searchRoots) {
