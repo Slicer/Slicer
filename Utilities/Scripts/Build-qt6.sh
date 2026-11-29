@@ -5,17 +5,21 @@
 # Usage:
 #   ./Build-qt6.sh [QT_VERSION] [ARCH] [MACOS_DEPLOYMENT_TARGET]
 #
-#   QT_VERSION defaults to 6.11.2 and must be 6.8 or newer.
+#   QT_VERSION defaults to 6.12.1 and must be 6.8 or newer.
 #   ARCH selects the macOS architecture to build for: arm64 (default) or
 #   x86_64.
 #   MACOS_DEPLOYMENT_TARGET is the minimum macOS version to target (default:
 #   14.0). Used for both the OpenSSL build and the Qt CMake configuration.
+#   For Qt 6.12 or newer, QTWEBENGINE_VERSION selects the separately released
+#   Qt WebEngine source version (default: 6.140.0). Check its release notes for
+#   compatibility with the chosen Qt version.
 #
 # Examples:
 #   ./Build-qt6.sh                       # build the default Qt version for arm64
-#   ./Build-qt6.sh 6.11.2                # build a specific Qt version for arm64
-#   ./Build-qt6.sh 6.11.2 x86_64         # build a specific Qt version for x86_64
-#   ./Build-qt6.sh 6.11.2 arm64 15.0     # target a different minimum macOS version
+#   ./Build-qt6.sh 6.12.1                # build a specific Qt version for arm64
+#   ./Build-qt6.sh 6.12.1 x86_64         # build a specific Qt version for x86_64
+#   ./Build-qt6.sh 6.12.1 arm64 15.0     # target a different minimum macOS version
+#   QTWEBENGINE_VERSION=6.140.0 ./Build-qt6.sh 6.12.1
 #   ./Build-qt6.sh --help                # show usage
 #
 # Run this script from the directory where Qt should be downloaded, built,
@@ -30,12 +34,13 @@ echo ""
 usage() {
   echo "Usage: $(basename "$0") [QT_VERSION] [ARCH] [MACOS_DEPLOYMENT_TARGET]"
   echo ""
-  echo "  QT_VERSION                Qt version to build from source (default: 6.11.2, must be 6.8 or newer)"
+  echo "  QT_VERSION                Qt version to build from source (default: 6.12.1, must be 6.8 or newer)"
   echo "  ARCH                      macOS architecture to build for: arm64 (default) or x86_64"
   echo "  MACOS_DEPLOYMENT_TARGET   Minimum macOS version to target (default: 14.0)"
+  echo "  QTWEBENGINE_VERSION       Separate WebEngine version for Qt 6.12+ (environment variable; default: 6.140.0)"
   echo ""
   echo "Example:"
-  echo "  $(basename "$0") 6.11.2 arm64 14.0"
+  echo "  $(basename "$0") 6.12.1 arm64 14.0"
 }
 
 if [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
@@ -44,13 +49,23 @@ if [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
 fi
 
 # Configuration
-QT_VERSION="${1:-6.11.2}"
+QT_VERSION="${1:-6.12.1}"
 ARCH="${2:-arm64}"
 
 MIN_QT_VERSION="6.8"
 if [ "$(printf '%s\n' "${MIN_QT_VERSION}" "${QT_VERSION}" | sort -V | head -n 1)" != "${MIN_QT_VERSION}" ]; then
   echo "ERROR: QT_VERSION must be ${MIN_QT_VERSION} or newer (got ${QT_VERSION})."
   exit 1
+fi
+
+SEPARATE_WEBENGINE=false
+if [ "$(printf '%s\n' "6.12" "${QT_VERSION}" | sort -V | head -n 1)" = "6.12" ]; then
+  SEPARATE_WEBENGINE=true
+  QTWEBENGINE_VERSION="${QTWEBENGINE_VERSION:-6.140.0}"
+  if ! [[ "${QTWEBENGINE_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "ERROR: QTWEBENGINE_VERSION must be a release version such as 6.140.0."
+    exit 1
+  fi
 fi
 
 if [ "${ARCH}" != "arm64" ] && [ "${ARCH}" != "x86_64" ]; then
@@ -64,6 +79,9 @@ fi
 MACOS_DEPLOYMENT_TARGET="${3:-14.0}"
 
 echo "Building Qt ${QT_VERSION} for ${ARCH} (macOS ${MACOS_DEPLOYMENT_TARGET}+)"
+if [ "${SEPARATE_WEBENGINE}" = true ]; then
+  echo "Building separate Qt WebEngine ${QTWEBENGINE_VERSION}; check its release notes for Qt compatibility."
+fi
 echo ""
 
 # Modules to build. This is checked further below (once the source tree is
@@ -248,7 +266,11 @@ if [ ! -d "$QT_SOURCE_DIR" ]; then
 
     # Initialize required submodules
     echo "Initializing Qt submodules..."
-    perl init-repository --module-subset=qtbase,qt5compat,qtdeclarative,qtshadertools,qtwebchannel,qtpositioning,qtmultimedia,qtwebengine
+    QT_GIT_MODULES="qtbase,qt5compat,qtdeclarative,qtshadertools,qtwebchannel,qtpositioning,qtmultimedia"
+    if [ "${SEPARATE_WEBENGINE}" = false ]; then
+      QT_GIT_MODULES="${QT_GIT_MODULES},qtwebengine"
+    fi
+    perl init-repository --module-subset="${QT_GIT_MODULES}"
 
     cd ..
     echo "Qt source cloned successfully"
@@ -346,6 +368,12 @@ echo "Using macOS SDK: ${MACOS_SDK_PATH}"
 BUILD_MODULE_ARGS=()
 while read -r module state; do
   [ -z "$module" ] && continue
+  if [ "$module" = "qtwebengine" ] && [ "${SEPARATE_WEBENGINE}" = true ]; then
+    if [ -d "${QT_SOURCE_DIR}/${module}" ]; then
+      BUILD_MODULE_ARGS+=("-DBUILD_${module}=OFF")
+    fi
+    continue
+  fi
   if [ -d "${QT_SOURCE_DIR}/${module}" ]; then
     BUILD_MODULE_ARGS+=("-DBUILD_${module}=${state}")
   else
@@ -408,6 +436,70 @@ cmake --install ./${QT_BUILD_DIR}
 if [ $? -ne 0 ]; then
   echo "ERROR: Qt installation failed!"
   exit 1
+fi
+
+if [ "${QTWEBENGINE_ENABLED}" = "ON" ] && [ "${SEPARATE_WEBENGINE}" = true ]; then
+  WEBENGINE_SOURCE_DIR="qtwebengine-everywhere-src-${QTWEBENGINE_VERSION}"
+  WEBENGINE_BUILD_DIR="qtwebengine-build-${QTWEBENGINE_VERSION}-qt-${QT_VERSION}-${ARCH}"
+  WEBENGINE_TARBALL="${WEBENGINE_SOURCE_DIR}.tar.xz"
+
+  if [ ! -d "${WEBENGINE_SOURCE_DIR}" ]; then
+    if [ ! -f "${WEBENGINE_TARBALL}" ]; then
+      echo "Downloading Qt WebEngine ${QTWEBENGINE_VERSION} source tarball..."
+      if ! curl -fL -o "${WEBENGINE_TARBALL}.part" \
+        "https://download.qt.io/official_releases/qtwebengine/${QTWEBENGINE_VERSION%.*}/${QTWEBENGINE_VERSION}/src/${WEBENGINE_TARBALL}"; then
+        rm -f "${WEBENGINE_TARBALL}.part"
+        echo "ERROR: Qt WebEngine source download failed."
+        exit 1
+      fi
+      mv "${WEBENGINE_TARBALL}.part" "${WEBENGINE_TARBALL}" || exit 1
+    fi
+    if ! tar xf "${WEBENGINE_TARBALL}"; then
+      echo "ERROR: Qt WebEngine source extraction failed."
+      exit 1
+    fi
+  fi
+  if [ ! -f "${WEBENGINE_SOURCE_DIR}/CMakeLists.txt" ]; then
+    echo "ERROR: Qt WebEngine source is incomplete at ${WEBENGINE_SOURCE_DIR}."
+    exit 1
+  fi
+
+  echo "Configuring Qt WebEngine ${QTWEBENGINE_VERSION}..."
+  mkdir -p "${WEBENGINE_BUILD_DIR}" || exit 1
+  if ! (
+    cd "${WEBENGINE_BUILD_DIR}" &&
+    "${QT_INSTALL_DIR}/bin/qt-configure-module" "../${WEBENGINE_SOURCE_DIR}" -- \
+      -G Ninja \
+      -DCMAKE_OSX_ARCHITECTURES:STRING="${ARCH}" \
+      -DCMAKE_OSX_DEPLOYMENT_TARGET:STRING="${MACOS_DEPLOYMENT_TARGET}" \
+      -DCMAKE_OSX_SYSROOT:PATH="${MACOS_SDK_PATH}" \
+      -DCMAKE_BUILD_TYPE:STRING=Release \
+      -DQT_NO_HANDLE_APPLE_SINGLE_ARCH_CROSS_COMPILING=ON \
+      -DQT_BUILD_EXAMPLES:BOOL=OFF \
+      -DQT_BUILD_TESTS:BOOL=OFF \
+      -DQT_GENERATE_SBOM:BOOL=OFF \
+      -DPython3_EXECUTABLE:FILEPATH="${QT_BUILD_VENV_DIR}/bin/python3"
+  ); then
+    echo "ERROR: Qt WebEngine configuration failed!"
+    exit 1
+  fi
+
+  # Building this target explicitly fails if configure skipped WebEngineWidgets.
+  if ! cmake --build "./${WEBENGINE_BUILD_DIR}" --parallel --target WebEngineWidgets ||
+     ! cmake --build "./${WEBENGINE_BUILD_DIR}" --parallel; then
+    echo "ERROR: Qt WebEngine build failed!"
+    exit 1
+  fi
+
+  if ! cmake --install "./${WEBENGINE_BUILD_DIR}"; then
+    echo "ERROR: Qt WebEngine installation failed!"
+    exit 1
+  fi
+  if [ ! -f "${QT_INSTALL_DIR}/lib/cmake/Qt6WebEngineCore/Qt6WebEngineCoreConfig.cmake" ] ||
+     [ ! -f "${QT_INSTALL_DIR}/lib/cmake/Qt6WebEngineWidgets/Qt6WebEngineWidgetsConfig.cmake" ]; then
+    echo "ERROR: Qt WebEngine Core and Widgets packages were not installed in ${QT_INSTALL_DIR}."
+    exit 1
+  fi
 fi
 
 echo ""
