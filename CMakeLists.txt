@@ -780,7 +780,7 @@ set(Slicer_INSTALL_QtPlugins_DIR "${Slicer_INSTALL_ROOT}${Slicer_QtPlugins_DIR}"
 #-----------------------------------------------------------------------------
 include(SlicerBlockFindQtAndCheckVersion)
 if(Slicer_REQUIRED_QT_VERSION VERSION_GREATER_EQUAL "6")
-  mark_as_superbuild(VARS Qt6_DIR LABELS "FIND_PACKAGE")
+  mark_as_superbuild(VARS Qt6_DIR QT_ADDITIONAL_PACKAGES_PREFIX_PATH LABELS "FIND_PACKAGE")
   set(Slicer_HAVE_QT6 1)
 else()
   mark_as_superbuild(VARS Qt5_DIR LABELS "FIND_PACKAGE")

@@ -3,12 +3,18 @@
 # -------------------------------------------------------------------------
 set(QT_INSTALL_LIB_DIR ${Slicer_INSTALL_LIB_DIR})
 
+  set(qt_webengine_enabled FALSE)
+  if("Qt${CTK_QT_VERSION}::WebEngine" IN_LIST QT_LIBRARIES
+      OR "Qt${CTK_QT_VERSION}::WebEngineCore" IN_LIST QT_LIBRARIES)
+    set(qt_webengine_enabled TRUE)
+  endif()
+
   list(APPEND QT_LIBRARIES
     "Qt${CTK_QT_VERSION}::Gui"
     )
 
   # WebEngine Dependencies
-  if("Qt${CTK_QT_VERSION}::WebEngine" IN_LIST QT_LIBRARIES)
+  if(qt_webengine_enabled)
     find_package(Qt${CTK_QT_VERSION} REQUIRED
       COMPONENTS
         Qml
@@ -94,7 +100,7 @@ set(QT_INSTALL_LIB_DIR ${Slicer_INSTALL_LIB_DIR})
     endforeach()
 
     # WebEngine Dependencies
-    if("Qt${CTK_QT_VERSION}::WebEngine" IN_LIST QT_LIBRARIES)
+    if(qt_webengine_enabled)
       install(PROGRAMS ${qt_root_dir}/libexec/QtWebEngineProcess
         DESTINATION ${Slicer_INSTALL_ROOT}/libexec COMPONENT Runtime
         )
@@ -144,7 +150,7 @@ set(QT_INSTALL_LIB_DIR ${Slicer_INSTALL_LIB_DIR})
       )
 
     # Install webengine translations
-    if("Qt${CTK_QT_VERSION}::WebEngine" IN_LIST QT_LIBRARIES)
+    if(qt_webengine_enabled)
       set(translations_dir "${qt_root_dir}/translations/qtwebengine_locales")
       install(DIRECTORY ${translations_dir}
         DESTINATION ${Slicer_INSTALL_ROOT}/share/QtTranslations/ COMPONENT Runtime
@@ -174,6 +180,10 @@ set(QT_INSTALL_LIB_DIR ${Slicer_INSTALL_LIB_DIR})
         continue()
       endif()
       string(REPLACE "Qt${CTK_QT_VERSION}::" "" module ${target})
+      if(CTK_QT_VERSION VERSION_EQUAL "6"
+          AND module MATCHES "^(Positioning|WebEngine(Core|Widgets))$")
+        continue()
+      endif()
       string(TOLOWER ${module} module_lc)
       set(_args "${_args} -${module_lc}")
     endforeach()
@@ -188,6 +198,14 @@ set(QT_INSTALL_LIB_DIR ${Slicer_INSTALL_LIB_DIR})
     endif()
 
     set(executable "${Slicer_MAIN_PROJECT_APPLICATION_NAME}App-real.exe")
+    set(windeployqt_input "\${CMAKE_INSTALL_PREFIX}/bin/${executable}")
+    set(windeployqt_destination_arg)
+    if(CTK_QT_VERSION VERSION_EQUAL "6"
+        AND DEFINED QT_WEBENGINE_BINARY_DIR
+        AND NOT QT_WEBENGINE_BINARY_DIR STREQUAL QT_BINARY_DIR)
+      set(windeployqt_input "${QMAKE_EXECUTABLE}")
+      set(windeployqt_destination_arg "--dir \"\${CMAKE_INSTALL_PREFIX}/bin\"")
+    endif()
 
     # Setting the "WindowsSdkDir" env. variable before building the PACKAGE target ensures
     # that the "windeployqt" tool can lookup the path of a recent version of the "d3dcompiler_47.dll"
@@ -216,11 +234,34 @@ set(QT_INSTALL_LIB_DIR ${Slicer_INSTALL_LIB_DIR})
         if(\"\$ENV{WindowsSdkDir}\" STREQUAL \"\")
           message(FATAL_ERROR \"Setting WindowsSdkDir env. variable is required to ensure windeployqt can install the most recent version of d3dcompiler_47.dll\")
         endif()
-        set(ENV{PATH} \"${QT_BINARY_DIR};\$ENV{PATH}\")
-        execute_process(COMMAND \"${windeployqt}\" ${_args} \"\${CMAKE_INSTALL_PREFIX}/bin/${executable}\")
+        set(ENV{PATH} \"${QT_BINARY_DIR};${QT_WEBENGINE_BINARY_DIR};\$ENV{PATH}\")
+        execute_process(
+          COMMAND \"${windeployqt}\" ${_args} ${windeployqt_destination_arg} \"${windeployqt_input}\"
+          RESULT_VARIABLE windeployqt_result)
+        if(NOT windeployqt_result EQUAL 0)
+          message(FATAL_ERROR \"windeployqt failed with exit code \${windeployqt_result}\")
+        endif()
       "
       COMPONENT Runtime
       )
+
+    if(CTK_QT_VERSION VERSION_EQUAL "6" AND TARGET Qt6::WebEngineCore)
+      foreach(target IN ITEMS Qt6::Positioning Qt6::WebEngineCore Qt6::WebEngineWidgets)
+        get_target_property(location ${target} IMPORTED_LOCATION_RELEASE)
+        install(FILES "${location}"
+          DESTINATION ${Slicer_INSTALL_ROOT}/bin COMPONENT Runtime)
+      endforeach()
+
+      get_filename_component(qt_webengine_root_dir "${QT_WEBENGINE_BINARY_DIR}" DIRECTORY)
+      install(PROGRAMS "${QT_WEBENGINE_BINARY_DIR}/QtWebEngineProcess.exe"
+        DESTINATION ${Slicer_INSTALL_ROOT}/bin COMPONENT Runtime)
+      install(DIRECTORY "${qt_webengine_root_dir}/resources/"
+        DESTINATION ${Slicer_INSTALL_ROOT}/resources COMPONENT Runtime
+        PATTERN "*.debug.*" EXCLUDE)
+      install(DIRECTORY "${qt_webengine_root_dir}/translations/qtwebengine_locales/"
+        DESTINATION ${Slicer_INSTALL_ROOT}/share/QtTranslations/qtwebengine_locales
+        COMPONENT Runtime)
+    endif()
   endif()
 
   # Qt designer
