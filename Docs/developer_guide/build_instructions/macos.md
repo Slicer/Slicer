@@ -17,7 +17,8 @@ xcode-select --install
   - For building Slicer: download and execute [qt-online-installer-mac-x64-online.dmg](https://download.qt.io/official_releases/online_installers/qt-online-installer-mac-x64-online.dmg), install Qt 5.15.2, make sure to select the `qtwebengine` component.
   - For packaging and redistributing Slicer: build Qt using [qt-easy-build](https://github.com/jcfr/qt-easy-build#readme)
 - Qt 6:
-  - For building Slicer: download and execute [qt-online-installer-mac-x64-online.dmg](https://download.qt.io/official_releases/online_installers/qt-online-installer-mac-x64-online.dmg), install Qt 6.12.1, make sure to select the `qtwebengine` component.
+  - For building Slicer: download and execute [qt-online-installer-mac-x64-online.dmg](https://download.qt.io/official_releases/online_installers/qt-online-installer-mac-x64-online.dmg), install the desired Qt kit, and select Qt WebEngine in the `Extensions` category.
+  - Starting with Qt 6.12, Qt WebEngine has a [separate release cadence](https://www.qt.io/blog/new-release-cadence-for-qt-webengine-and-qt-pdf). The Maintenance Tool may install the WebEngine extension under the initial patch release of the corresponding Qt minor version. To use Qt 6.12.1 with WebEngine installed under Qt 6.12.0, set `Qt6_DIR` to the Qt 6.12.1 kit and add the Qt 6.12.0 `lib/cmake` directory with `QT_ADDITIONAL_PACKAGES_PREFIX_PATH`, as shown below.
   - For packaging and redistributing Slicer: build Qt using [Build-qt6.sh](https://github.com/Slicer/Slicer/blob/macos-arm64-building/Utilities/Scripts/Build-qt6.sh)
     - For Qt 6.12 and newer, the script builds WebEngine separately against the installed Qt. It defaults to WebEngine 6.140.0; set the `QTWEBENGINE_VERSION` environment variable to use another source release, and check its release notes for compatibility with the selected Qt version.
 - Setting `CMAKE_OSX_DEPLOYMENT_TARGET` CMake variable specifies the minimum macOS version a generated installer may target. So it should be equal to or less than the version of SDK you are building on. Note that the SDK version is set using `CMAKE_OSX_SYSROOT` CMake variable automatically initialized during CMake configuration.
@@ -58,6 +59,13 @@ cmake \
   -DCMAKE_BUILD_TYPE:STRING=Debug \
   -DQt5_DIR:PATH=/path/to/Qt/lib/cmake/Qt5 \
   /path/to/source/code/of/Slicer
+```
+
+For Qt 6.12.1 with the WebEngine extension installed under Qt 6.12.0, replace the `Qt5_DIR` option with:
+
+```console
+-DQt6_DIR:PATH=/path/to/Qt/6.12.1/macos/lib/cmake/Qt6 \
+-DQT_ADDITIONAL_PACKAGES_PREFIX_PATH:PATH=/path/to/Qt/6.12.0/macos/lib/cmake
 ```
 
 - If `using Qt from the system`, do not forget to add the following CMake variable to your configuration command line: `-DSlicer_USE_SYSTEM_QT:BOOL=ON`
