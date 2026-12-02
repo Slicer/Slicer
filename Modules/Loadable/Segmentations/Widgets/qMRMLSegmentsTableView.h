@@ -221,6 +221,9 @@ protected slots:
   /// Forwards selection changed events. In case of batch update of items, selected and deselected are empty.
   void onSegmentSelectionChanged(const QItemSelection& selected, const QItemSelection& deselected);
 
+  /// Toggle visibility of the displayed segments from the visibility column header.
+  void onHeaderSectionClicked(int logicalIndex);
+
   /// Handles actions on table cell (visibility)
   void onVisibility3DActionToggled(bool visible);
   void onVisibility2DFillActionToggled(bool visible);

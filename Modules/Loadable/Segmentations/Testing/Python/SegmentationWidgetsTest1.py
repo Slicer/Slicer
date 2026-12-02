@@ -85,6 +85,66 @@ class SegmentationWidgetsTest1(ScriptedLoadableModuleTest):
         slicer.app.processEvents()
         slicer.util.delayDisplay("All shown")
 
+        header = segmentsTableView.tableWidget().horizontalHeader()
+
+        def clickHeader(column):
+            position = qt.QPointF(
+                header.sectionViewportPosition(column) + header.sectionSize(column) / 2.0,
+                header.height / 2.0,
+            )
+            for eventType, buttons in (
+                (qt.QEvent.MouseButtonPress, qt.Qt.LeftButton),
+                (qt.QEvent.MouseButtonRelease, qt.Qt.NoButton),
+            ):
+                event = qt.QMouseEvent(eventType, position, qt.Qt.LeftButton, buttons, qt.Qt.NoModifier)
+                qt.QApplication.sendEvent(header.viewport(), event)
+            slicer.app.processEvents()
+
+        def assertVisibility(expected):
+            self.assertEqual([bool(displayNode.GetSegmentVisibility(segmentID)) for segmentID in segmentIDs], expected)
+
+        segmentsTableView.setSelectedSegmentIDs([firstSegmentID])
+        clickHeader(1)
+        assertVisibility([True, True, True])
+        clickHeader(0)
+        assertVisibility([False, False, False])
+        clickHeader(0)
+        assertVisibility([True, True, True])
+        self.assertEqual(segmentsTableView.selectedSegmentIDs(), [firstSegmentID])
+
+        # A mixed state hides all displayed segments, including with an explicit row filter.
+        displayNode.SetSegmentVisibility(firstSegmentID, False)
+        segmentsTableView.setHideSegments([thirdSegmentID])
+        clickHeader(0)
+        assertVisibility([False, False, True])
+        clickHeader(0)
+        assertVisibility([True, True, True])
+        segmentsTableView.setHideSegments([])
+
+        # Visibility is based on the eye icon, including per-view visibility settings.
+        for segmentID in segmentIDs:
+            displayNode.SetSegmentVisibility3D(segmentID, False)
+            displayNode.SetSegmentVisibility2DFill(segmentID, False)
+            displayNode.SetSegmentVisibility2DOutline(segmentID, False)
+        clickHeader(0)
+        assertVisibility([True, True, True])
+        for segmentID in segmentIDs:
+            self.assertTrue(displayNode.GetSegmentVisibility3D(segmentID))
+            self.assertTrue(displayNode.GetSegmentVisibility2DFill(segmentID))
+            self.assertTrue(displayNode.GetSegmentVisibility2DOutline(segmentID))
+
+        segmentsTableView.filterBarVisible = True
+        segmentsTableView.textFilter = "third"
+        clickHeader(0)
+        assertVisibility([True, True, False])
+        clickHeader(0)
+        assertVisibility([True, True, True])
+        segmentsTableView.textFilter = "no matching segment"
+        clickHeader(0)
+        assertVisibility([True, True, True])
+        segmentsTableView.textFilter = ""
+        segmentsTableView.filterBarVisible = False
+
         segmentsTableView.setHideSegments([secondSegmentID])
         self.assertEqual(len(segmentsTableView.displayedSegmentIDs()), 2)
         slicer.app.processEvents()
