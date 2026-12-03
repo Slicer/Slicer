@@ -291,7 +291,9 @@ public:
   /// @}
 
   /// Get the largest slice bounding box for all volumes in layers
-  void GetSliceBounds(double sliceBounds[6]);
+  /// If useVoxelCenter is set to false (default) then bounds of voxel sides are returned
+  /// (otherwise then bounds of voxels centers are returned).
+  void GetSliceBounds(double sliceBounds[6], bool useVoxelCenter = false);
 
   /// Set slice extents to all layers
   void SetSliceExtentsToSliceNode();
