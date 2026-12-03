@@ -2164,7 +2164,7 @@ void vtkMRMLSliceLogic::GetLowestVolumeSliceBounds(double sliceBounds[6], bool u
 }
 
 //----------------------------------------------------------------------------
-void vtkMRMLSliceLogic::GetSliceBounds(double sliceBounds[6])
+void vtkMRMLSliceLogic::GetSliceBounds(double sliceBounds[6], bool useVoxelCenter /*=false*/)
 {
   if (!this->SliceCompositeNode)
   {
@@ -2177,7 +2177,7 @@ void vtkMRMLSliceLogic::GetSliceBounds(double sliceBounds[6])
     if (volumeNode)
     {
       double bounds[6];
-      this->GetVolumeSliceBounds(volumeNode, bounds);
+      this->GetVolumeSliceBounds(volumeNode, bounds, useVoxelCenter);
       sliceBoundingBox.AddBounds(bounds);
     }
   }
@@ -2810,8 +2810,18 @@ bool vtkMRMLSliceLogic::GetSliceOffsetRangeResolution(double range[2], double& r
 {
   // Calculate the number of slices in the current range.
   // Extent is between the farthest voxel centers (not voxel sides).
+  // Combine the bounds of all layers, unless layers are clipped to the background volume,
+  // because then slices outside the background volume would be blank.
+  // GetSliceBounds is not used when there are no volumes, because it returns default bounds then.
   double sliceBounds[6] = { 0, -1, 0, -1, 0, -1 };
-  this->GetLowestVolumeSliceBounds(sliceBounds, true);
+  if (this->GetFirstVolumeNode() && !this->SliceCompositeNode->GetClipToBackgroundVolume())
+  {
+    this->GetSliceBounds(sliceBounds, true);
+  }
+  else
+  {
+    this->GetLowestVolumeSliceBounds(sliceBounds, true);
+  }
 
   const double* sliceSpacing = this->GetLowestVolumeSliceSpacing();
   if (!sliceSpacing)
