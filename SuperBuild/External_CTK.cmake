@@ -78,7 +78,7 @@ if(NOT DEFINED CTK_DIR AND NOT Slicer_USE_SYSTEM_${proj})
 
   ExternalProject_SetIfNotDefined(
     Slicer_${proj}_GIT_TAG
-    "d3a09b063cd3353ae7304b8604ed83632013a909"
+    "ad7c2feddc6977b3c5caea71e169e90b655307d4"
     QUIET
     )
 
