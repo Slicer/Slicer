@@ -737,21 +737,22 @@ vec4 labelColor(int label)
 struct SegmentShares
 {
   // up to 4 segments (label 0: none)
-  int labels[4];
-  float shares[4];
+  ivec4 labels;
+  vec4 shares;
 };
 
+// The shares are kept in vectors, and are added and read without loops: a shader compiler that puts a copy of a function
+// wherever it is called (Direct3D) builds this many times over, and took minutes to do so with loops over arrays.
 void addShare(inout SegmentShares segments, int label, float amount)
 {
-  for (int slot = 0; slot < 4; slot++)
-  {
-    if (segments.labels[slot] == label || segments.labels[slot] == 0)
-    {
-      segments.labels[slot] = label;
-      segments.shares[slot] += amount;
-      return;
-    }
-  }
+  // The slot of the segment: the first one that has its label or is empty (1 for that slot, 0 for the others). There is
+  // none for label 0, which is no segment, and none if all slots have other segments.
+  ivec4 usable = ivec4(equal(segments.labels, ivec4(label))) + ivec4(equal(segments.labels, ivec4(0)));
+  usable = min(usable, ivec4(1)) * min(label, 1);
+  ivec4 taken = ivec4(1) - usable;
+  ivec4 slot = usable * ivec4(1, taken.x, taken.x * taken.y, taken.x * taken.y * taken.z);
+  segments.labels = segments.labels * (ivec4(1) - slot) + slot * label;
+  segments.shares += vec4(slot) * amount;
 }
 
 SegmentShares segmentSharesAt(vec3 gridPosition)
@@ -760,11 +761,8 @@ SegmentShares segmentSharesAt(vec3 gridPosition)
   vec3 fraction = gridPosition - baseVoxel;
   ivec3 maxVoxel = ivec3(gridDimensions + vec3(0.5)) - ivec3(1);
   SegmentShares segments;
-  for (int slot = 0; slot < 4; slot++)
-  {
-    segments.labels[slot] = 0;
-    segments.shares[slot] = 0.0;
-  }
+  segments.labels = ivec4(0);
+  segments.shares = vec4(0.0);
   float total = 0.0;
   for (int corner = 0; corner < 8; corner++)
   {
@@ -772,31 +770,19 @@ SegmentShares segmentSharesAt(vec3 gridPosition)
     ivec3 voxel = clamp(ivec3(baseVoxel) + offset, ivec3(0), maxVoxel);
     vec2 ownBytes = texelFetch(segmentTexture, voxel, 0).rg;
     int ownLabel = int(ownBytes.r * 255.0 + 0.5) + 256 * int(ownBytes.g * 255.0 + 0.5);
-    if (ownLabel == 0)
-    {
-      continue;
-    }
     vec3 axisWeights = mix(vec3(1.0) - fraction, fraction, vec3(offset));
-    float weight = max(axisWeights.x * axisWeights.y * axisWeights.z, 1.0e-4);
+    // A voxel that is in no segment has no weight, and gives nothing to the other segment near it
+    float weight = ownLabel == 0 ? 0.0 : max(axisWeights.x * axisWeights.y * axisWeights.z, 1.0e-4);
     total += weight;
     vec4 other = texelFetch(interfaceTexture, voxel, 0);
-    int otherLabel = int(other.r * 255.0 + 0.5) + 256 * int(other.g * 255.0 + 0.5);
-    if (otherLabel == 0)
-    {
-      addShare(segments, ownLabel, weight);
-    }
-    else
-    {
-      addShare(segments, ownLabel, weight * other.b);
-      addShare(segments, otherLabel, weight * (1.0 - other.b));
-    }
+    int otherLabel = ownLabel == 0 ? 0 : int(other.r * 255.0 + 0.5) + 256 * int(other.g * 255.0 + 0.5);
+    float ownPart = otherLabel == 0 ? 1.0 : other.b;
+    addShare(segments, ownLabel, weight * ownPart);
+    addShare(segments, otherLabel, weight * (1.0 - ownPart));
   }
   if (total > 0.0)
   {
-    for (int slot = 0; slot < 4; slot++)
-    {
-      segments.shares[slot] /= total;
-    }
+    segments.shares /= total;
   }
   return segments;
 }
@@ -804,28 +790,35 @@ SegmentShares segmentSharesAt(vec3 gridPosition)
 // Share of a segment (0 if it is not near)
 float shareOf(SegmentShares segments, int label)
 {
-  for (int slot = 0; slot < 4; slot++)
-  {
-    if (segments.labels[slot] == label)
-    {
-      return label > 0 ? segments.shares[slot] : 0.0;
-    }
-  }
-  return 0.0;
+  return label > 0 ? dot(vec4(equal(segments.labels, ivec4(label))), segments.shares) : 0.0;
 }
 
 // Segment that has the largest share, not counting one segment (excludedLabel); 0 if there is none
 int largestSegment(SegmentShares segments, int excludedLabel)
 {
+  // Slots that count (of equal shares the first one is taken)
+  ivec4 counted = ivec4(greaterThan(segments.labels, ivec4(0))) * ivec4(notEqual(segments.labels, ivec4(excludedLabel)));
   int label = 0;
   float share = -1.0;
-  for (int slot = 0; slot < 4; slot++)
+  if (counted.x == 1 && segments.shares.x > share)
   {
-    if (segments.labels[slot] > 0 && segments.labels[slot] != excludedLabel && segments.shares[slot] > share)
-    {
-      label = segments.labels[slot];
-      share = segments.shares[slot];
-    }
+    label = segments.labels.x;
+    share = segments.shares.x;
+  }
+  if (counted.y == 1 && segments.shares.y > share)
+  {
+    label = segments.labels.y;
+    share = segments.shares.y;
+  }
+  if (counted.z == 1 && segments.shares.z > share)
+  {
+    label = segments.labels.z;
+    share = segments.shares.z;
+  }
+  if (counted.w == 1 && segments.shares.w > share)
+  {
+    label = segments.labels.w;
+    share = segments.shares.w;
   }
   return label;
 }
@@ -1002,8 +995,33 @@ int compositeSurfaceFace(vec3 positionMC, vec3 rayDirection, int label, float t)
 // By how much the share of a segment is larger than that of another one at a position: 0 on the surface between them
 float shareDifferenceAt(vec3 gridPosition, int label, int otherLabel)
 {
-  SegmentShares segments = segmentSharesAt(gridPosition);
-  return shareOf(segments, label) - shareOf(segments, otherLabel);
+  // The shares of the two segments are summed as segmentSharesAt sums them, without keeping those of other segments:
+  // this is computed in many places, and is much less for a compiler to build than a copy of segmentSharesAt in each
+  vec3 baseVoxel = floor(gridPosition);
+  vec3 fraction = gridPosition - baseVoxel;
+  ivec3 maxVoxel = ivec3(gridDimensions + vec3(0.5)) - ivec3(1);
+  ivec2 labels = ivec2(label, otherLabel);
+  vec2 shares = vec2(0.0);
+  float total = 0.0;
+  for (int corner = 0; corner < 8; corner++)
+  {
+    ivec3 offset = ivec3(corner & 1, (corner >> 1) & 1, corner >> 2);
+    ivec3 voxel = clamp(ivec3(baseVoxel) + offset, ivec3(0), maxVoxel);
+    vec2 ownBytes = texelFetch(segmentTexture, voxel, 0).rg;
+    int ownLabel = int(ownBytes.r * 255.0 + 0.5) + 256 * int(ownBytes.g * 255.0 + 0.5);
+    vec3 axisWeights = mix(vec3(1.0) - fraction, fraction, vec3(offset));
+    float weight = ownLabel == 0 ? 0.0 : max(axisWeights.x * axisWeights.y * axisWeights.z, 1.0e-4);
+    total += weight;
+    vec4 other = texelFetch(interfaceTexture, voxel, 0);
+    int otherOfVoxel = int(other.r * 255.0 + 0.5) + 256 * int(other.g * 255.0 + 0.5);
+    float ownPart = otherOfVoxel == 0 ? 1.0 : other.b;
+    shares += weight * (ownPart * vec2(equal(labels, ivec2(ownLabel))) + (1.0 - ownPart) * vec2(equal(labels, ivec2(otherOfVoxel))));
+  }
+  if (total > 0.0)
+  {
+    shares /= total;
+  }
+  return (label > 0 ? shares.x : 0.0) - (otherLabel > 0 ? shares.y : 0.0);
 }
 
 // Whether any face of the surface between two segments may be composited (see faceMode)
@@ -1101,15 +1119,14 @@ bool compositeOutline(vec3 positionMC, vec4 plane, float t)
   return true;
 }
 
-// Composite the cap of a segment where a clipping plane cuts it
-void compositeCap(vec3 positionMC, vec4 plane, int label, float t)
+// Composite the cap of a segment where a clipping plane cuts it (segments: the shares of the segments there)
+void compositeCap(vec3 positionMC, vec4 plane, int label, SegmentShares segments, float t)
 {
   float alpha = labelColor(label).a * opacity * capOpacity;
   if (!acceptFace(alpha, t, 0.0))
   {
     return;
   }
-  SegmentShares segments = segmentSharesAt(positionMC * mcToGridScale + mcToGridOffset);
   compositeSurface(positionMC, plane.xyz, vec4(faceColor(positionMC, label, segments).rgb, alpha));
 }
 
@@ -1127,11 +1144,14 @@ void compositeKeptPart(vec3 rayDirection, float tFrom, float tTo, int fromPlane,
   float t = tFrom;
   vec3 positionMC = rayOriginMC + t * rayDirection;
   float previousDistance = distanceAt(positionMC);
-  rayLabel = previousDistance <= 0.0 ? segmentAt(positionMC * mcToGridScale + mcToGridOffset) : 0;
+  // Shares of the segments where the part starts, then where it ends: the segment there is known from them, and its cap
+  // is colored by them
+  SegmentShares cutShares = segmentSharesAt(positionMC * mcToGridScale + mcToGridOffset);
+  rayLabel = previousDistance <= 0.0 ? largestSegment(cutShares, 0) : 0;
   bool onStartOutline = fromPlane >= 0 && clippingOutline == 1 && compositeOutline(positionMC, clippingPlanesMC[fromPlane], t);
   if (!onStartOutline && previousDistance <= 0.0 && fromPlane >= 0 && capClippedSurface == 1)
   {
-    compositeCap(positionMC, clippingPlanesMC[fromPlane], rayLabel, t);
+    compositeCap(positionMC, clippingPlanesMC[fromPlane], rayLabel, cutShares, t);
   }
   // Largest step from the current point inside the surface
   float insideStepLimit = 0.5 * insideStep;
@@ -1172,16 +1192,9 @@ void compositeKeptPart(vec3 rayDirection, float tFrom, float tTo, int fromPlane,
       }
       float tCrossing = 0.5 * (tA + tB);
       vec3 crossingMC = rayOriginMC + tCrossing * rayDirection;
-      if (inside)
-      {
-        // out of the segment that the ray is in (if the ray followed that)
-        compositeSurfaceFace(crossingMC, rayDirection, showInterfaces == 1 ? rayLabel : 0, tCrossing);
-        rayLabel = 0;
-      }
-      else
-      {
-        rayLabel = compositeSurfaceFace(crossingMC, rayDirection, 0, tCrossing);
-      }
+      // Out of the segment that the ray is in (if the ray followed that), or into the segment that is there
+      int faceLabel = compositeSurfaceFace(crossingMC, rayDirection, (inside && showInterfaces == 1) ? rayLabel : 0, tCrossing);
+      rayLabel = inside ? 0 : faceLabel;
     }
     else if (inside && showInterfaces == 1)
     {
@@ -1252,8 +1265,9 @@ void compositeKeptPart(vec3 rayDirection, float tFrom, float tTo, int fromPlane,
   bool onEndOutline = clippingOutline == 1 && compositeOutline(endMC, clippingPlanesMC[toPlane], tTo);
   if (!onEndOutline && previousDistance <= 0.0 && capClippedSurface == 1 && !rayFinished())
   {
-    int label = (showInterfaces == 1 && rayLabel > 0) ? rayLabel : segmentAt(endMC * mcToGridScale + mcToGridOffset);
-    compositeCap(endMC, clippingPlanesMC[toPlane], label, tTo);
+    cutShares = segmentSharesAt(endMC * mcToGridScale + mcToGridOffset);
+    int label = (showInterfaces == 1 && rayLabel > 0) ? rayLabel : largestSegment(cutShares, 0);
+    compositeCap(endMC, clippingPlanesMC[toPlane], label, cutShares, tTo);
   }
 }
 
@@ -1311,6 +1325,21 @@ void castRay()
     return;
   }
 
+  // The parts of the ray that are kept (one, or two around a clipped part), and the clipping planes that cut the ray at
+  // their ends (-1 if none). They are found first and composited from one place: a shader compiler that puts a copy of a
+  // function wherever it is called (Direct3D) would otherwise build all of the ray casting four times.
+  float keptFrom[2];
+  float keptTo[2];
+  int keptFromPlane[2];
+  int keptToPlane[2];
+  for (int part = 0; part < 2; part++)
+  {
+    keptFrom[part] = 0.0;
+    keptTo[part] = 0.0;
+    keptFromPlane[part] = -1;
+    keptToPlane[part] = -1;
+  }
+  int numberOfKeptParts = 0;
   if (keepWhereAnyPlaneKeeps == 0 || numberOfClippingPlanes == 0)
   {
     // The kept region is where all plane functions are positive: an interval along the ray
@@ -1343,7 +1372,11 @@ void castRay()
         endPlane = i;
       }
     }
-    compositeKeptPart(rayDirection, tStart, tEnd, startPlane, endPlane);
+    keptFrom[0] = tStart;
+    keptTo[0] = tEnd;
+    keptFromPlane[0] = startPlane;
+    keptToPlane[0] = endPlane;
+    numberOfKeptParts = 1;
   }
   else
   {
@@ -1378,13 +1411,24 @@ void castRay()
     }
     if (!clipped || tClipStart >= tClipEnd || tClipEnd <= tRayStart || tClipStart >= tRayEnd)
     {
-      compositeKeptPart(rayDirection, tRayStart, tRayEnd, -1, -1);
+      keptFrom[0] = tRayStart;
+      keptTo[0] = tRayEnd;
+      numberOfKeptParts = 1;
     }
     else
     {
-      compositeKeptPart(rayDirection, tRayStart, tClipStart, -1, clipStartPlane);
-      compositeKeptPart(rayDirection, tClipEnd, tRayEnd, clipEndPlane, -1);
+      keptFrom[0] = tRayStart;
+      keptTo[0] = tClipStart;
+      keptToPlane[0] = clipStartPlane;
+      keptFrom[1] = tClipEnd;
+      keptTo[1] = tRayEnd;
+      keptFromPlane[1] = clipEndPlane;
+      numberOfKeptParts = 2;
     }
+  }
+  for (int part = 0; part < numberOfKeptParts; part++)
+  {
+    compositeKeptPart(rayDirection, keptFrom[part], keptTo[part], keptFromPlane[part], keptToPlane[part]);
   }
 }
 
