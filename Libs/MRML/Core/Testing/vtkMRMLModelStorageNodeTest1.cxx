@@ -20,8 +20,10 @@ Program:   3D Slicer
 #include <vtkCylinderSource.h>
 #include <vtkGeometryFilter.h>
 #include <vtkNew.h>
+#include <vtkTestingOutputWindow.h>
 #include <vtkTriangleFilter.h>
 #include <vtkUnstructuredGrid.h>
+#include <vtkVersion.h>
 #include <vtkVoxel.h>
 
 #include <array>
@@ -222,7 +224,15 @@ int TestReadWriteAfterFailedWrite(vtkMRMLScene* scene, vtkPointSet* mesh)
 
   // The failed write leaves an error message in the storage node
   storageNode->SetFileName(notWritableFileName.c_str());
+  TESTING_OUTPUT_ASSERT_ERRORS_BEGIN();
   CHECK_BOOL(storageNode->WriteData(modelNode), false);
+#if VTK_VERSION_NUMBER >= VTK_VERSION_CHECK(9, 7, 0)
+  TESTING_OUTPUT_ASSERT_ERRORS(1);
+  TESTING_OUTPUT_ASSERT_WARNINGS(0);
+  TESTING_OUTPUT_ASSERT_ERRORS_END();
+#else
+  TESTING_OUTPUT_ASSERT_WARNINGS_ERRORS(0);
+#endif
   int numberOfErrors = storageNode->GetUserMessages()->GetNumberOfMessagesOfType(vtkCommand::ErrorEvent);
   CHECK_BOOL(numberOfErrors > 0, true);
 
