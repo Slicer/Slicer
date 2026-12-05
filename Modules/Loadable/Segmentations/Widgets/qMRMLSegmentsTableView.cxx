@@ -314,6 +314,11 @@ void qMRMLSegmentsTableViewPrivate::init()
   this->SegmentsTable->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
   this->SegmentsTable->horizontalHeader()->setSectionResizeMode(this->Model->nameColumn(), QHeaderView::Stretch);
   this->SegmentsTable->horizontalHeader()->setStretchLastSection(false);
+  this->SegmentsTable->horizontalHeader()->setSectionsClickable(true);
+  this->Model->setHeaderData(this->Model->visibilityColumn(),
+                             Qt::Horizontal,
+                             qMRMLSegmentsTableView::tr("Click to hide all displayed segments, or show them if all are hidden"),
+                             Qt::ToolTipRole);
   this->SegmentsTable->verticalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
 
   // Select rows
@@ -333,6 +338,7 @@ void qMRMLSegmentsTableViewPrivate::init()
   QObject::connect(this->Model, &QAbstractItemModel::modelAboutToBeReset, q, &qMRMLSegmentsTableView::modelAboutToBeReset);
   QObject::connect(this->Model, &QAbstractItemModel::modelReset, q, &qMRMLSegmentsTableView::modelReset);
   QObject::connect(this->SegmentsTable, &QTableView::doubleClicked, q, &qMRMLSegmentsTableView::onSegmentsTableDoubleClicked);
+  QObject::connect(this->SegmentsTable->horizontalHeader(), &QHeaderView::sectionClicked, q, &qMRMLSegmentsTableView::onHeaderSectionClicked);
   QObject::connect(this->FilterLineEdit, &ctkSearchBox::textEdited, this->SortFilterModel, &qMRMLSortFilterSegmentsProxyModel::setTextFilter);
   for (QPushButton* button : this->ShowStatusButtons)
   {
@@ -1605,6 +1611,49 @@ void qMRMLSegmentsTableView::showOnlySelectedSegments()
     }
 
     displayNode->SetSegmentVisibility(displayedID, visible);
+  }
+}
+
+//------------------------------------------------------------------------------
+void qMRMLSegmentsTableView::onHeaderSectionClicked(int logicalIndex)
+{
+  Q_D(qMRMLSegmentsTableView);
+  if (logicalIndex != d->Model->visibilityColumn())
+  {
+    return;
+  }
+
+  QStringList segmentIDs = this->displayedSegmentIDs();
+  if (segmentIDs.isEmpty())
+  {
+    return;
+  }
+  if (!d->SegmentationNode)
+  {
+    qCritical() << Q_FUNC_INFO << ": No current segmentation node";
+    return;
+  }
+  vtkMRMLSegmentationDisplayNode* displayNode = vtkMRMLSegmentationDisplayNode::SafeDownCast(d->SegmentationNode->GetDisplayNode());
+  if (!displayNode)
+  {
+    qCritical() << Q_FUNC_INFO << ": No display node for segmentation " << d->SegmentationNode->GetName();
+    return;
+  }
+
+  bool anyVisible = false;
+  for (int row = 0; row < d->SortFilterModel->rowCount(); ++row)
+  {
+    if (d->SortFilterModel->index(row, logicalIndex).data(qMRMLSegmentsModel::VisibilityRole).toBool())
+    {
+      anyVisible = true;
+      break;
+    }
+  }
+
+  MRMLNodeModifyBlocker blocker(displayNode);
+  for (const QString& segmentID : segmentIDs)
+  {
+    this->setSegmentVisibility(segmentID, !anyVisible, -1, -1, -1);
   }
 }
 
