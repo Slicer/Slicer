@@ -1,4 +1,6 @@
 #include "itkConstantPadImageFilter.h"
+#include "itkDivideImageFilter.h"
+#include "itkExpImageFilter.h"
 #include "itkExtractImageFilter.h"
 #include "itkImageFileWriter.h"
 #include "itkN4BiasFieldCorrectionImageFilter.h"
