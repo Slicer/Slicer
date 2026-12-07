@@ -82,7 +82,7 @@ def validate_external_project_python_package_hints(directory):
         with open(filepath) as open_file:
             file_text = open_file.read()
 
-        regex = r"^\s*# \[(\/?[\w\-\])\])]+)\]$"
+        regex = r"^\s*# \[(/?[\w.-]+)\]$"
         # Collect hints as a list of the form: ("package1", "/package1", "package2", "/package2", ...)
         hint_pairs = re.findall(regex, file_text, flags=re.MULTILINE)
         for first, second in batched(hint_pairs, 2):
@@ -152,9 +152,12 @@ def update_external_project_python_packages(packages_to_update, directory, cpyth
             file_text = open_file.read()
 
         for package_name, updated_line in lines_to_write.items():
-            regex = rf"(# \[{package_name}\]).*?(# \[/{package_name}\])"
-            updated_line = f"# [{package_name}]" + "\n" + updated_line + " " * indentation + f"# [/{package_name}]"
-            file_text = re.sub(regex, updated_line, file_text, flags=re.DOTALL)  # but new lines in the unlimited match messing things up
+            name_pattern = r"[-_.]+".join(re.escape(part) for part in re.split(r"[-_.]+", package_name))
+            regex = rf"(# \[({name_pattern})\]).*?(# \[/\2\])"
+            file_text = re.sub(
+                regex, lambda match, updated_line=updated_line: match.group(1) + "\n" + updated_line + " " * indentation + match.group(3),
+                file_text, flags=re.DOTALL | re.IGNORECASE,
+            )
             with open(filepath, "w") as open_file:
                 open_file.write(file_text)
 
@@ -163,7 +166,9 @@ def main(args):
     parser = ArgumentParser()
     parser.description = """
         Use this script to update SuperBuild Python requirements files with the latest version
-        and the download hashes for the specified python modules.
+        and the download hashes for the specified Python packages. Package names in
+        markers are matched case-insensitively, treating hyphens, underscores, and
+        dots as equivalent.
 
         For updating Slicer python packages for https://github.com/Slicer/Slicer/tree/main,
         run using PythonSlicer.exe from the latest Slicer preview.
