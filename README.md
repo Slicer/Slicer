@@ -20,3 +20,7 @@ For Slicer community announcements and support, visit:
 See License.txt for information on using and contributing.
 
 <img width="30.70%" hspace="3" alt="COVID-Analyzer" src="https://raw.githubusercontent.com/Slicer/slicer.org/main/assets/img/image-carousel/LungCTAnalyzer.jpg"/><img width="28.83%" hspace="3" alt="Slicer-Lumpectomy" src="https://raw.githubusercontent.com/Slicer/slicer.org/main/assets/img/image-carousel/2016-SlicerBlog_Lumpectomy.png"/><img width="34.47%" hspace="3" alt="Slicer-AI-Segmentation" src="https://raw.githubusercontent.com/Slicer/slicer.org/main/assets/img/image-carousel/SegmentationNVidiaAIAA.png"/>
+
+## Related MCP tools
+
+- [ClinicalTrials.gov Studies MCP](https://mcpstamp.com/free-servers/clinicaltrials-gov-biotech-studies-mcp/) gives AI agents zero-key access to clinical trial protocols, conditions, and enrollment status.
