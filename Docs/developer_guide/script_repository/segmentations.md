@@ -775,7 +775,7 @@ for segmentId in stats["SegmentIDs"]:
   roi.SetSize(obb_diameter_mm)
   # Position and orient ROI using a transform
   obb_center_ras = obb_origin_ras+0.5*(obb_diameter_mm[0] * obb_direction_ras_x + obb_diameter_mm[1] * obb_direction_ras_y + obb_diameter_mm[2] * obb_direction_ras_z)
-  boundingBoxToRasTransform = np.row_stack((np.column_stack((obb_direction_ras_x, obb_direction_ras_y, obb_direction_ras_z, obb_center_ras)), (0, 0, 0, 1)))
+  boundingBoxToRasTransform = np.vstack((np.column_stack((obb_direction_ras_x, obb_direction_ras_y, obb_direction_ras_z, obb_center_ras)), (0, 0, 0, 1)))
   boundingBoxToRasTransformMatrix = slicer.util.vtkMatrixFromArray(boundingBoxToRasTransform)
   roi.SetAndObserveObjectToNodeMatrix(boundingBoxToRasTransformMatrix)
 ```

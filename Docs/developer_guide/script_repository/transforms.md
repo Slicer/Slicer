@@ -86,7 +86,7 @@ def updateFinalTransform(unusedArg1=None, unusedArg2=None, unusedArg3=None):
   axisOrigin = np.array(p.GetOrigin())
   axisDirectionX_World = np.array(p.GetPoint1())-axisOrigin
   axisDirectionY_World = np.array(p.GetPoint2())-axisOrigin
-  rotationAxisToWorldTransform = np.row_stack((np.column_stack((axisDirectionX_World, axisDirectionY_World, axisDirectionZ_World, rotationAxisPoint1_World)), (0, 0, 0, 1)))
+  rotationAxisToWorldTransform = np.vstack((np.column_stack((axisDirectionX_World, axisDirectionY_World, axisDirectionZ_World, rotationAxisPoint1_World)), (0, 0, 0, 1)))
   rotationAxisToWorldTransformMatrix = slicer.util.vtkMatrixFromArray(rotationAxisToWorldTransform)
   worldToRotationAxisTransformMatrix = slicer.util.vtkMatrixFromArray(np.linalg.inv(rotationAxisToWorldTransform))
   # Compute transformation chain
