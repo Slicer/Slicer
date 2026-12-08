@@ -46,7 +46,9 @@
 // STD includes
 #include <algorithm>
 #include <array>
+#include <limits>
 #include <map>
+#include <set>
 #include <vector>
 
 vtkStandardNewMacro(vtkOrientedImageDataResample);
@@ -1621,16 +1623,15 @@ void GetLabelValuesInMaskGeneric2(std::vector<int>& foundValues,
     maskThresholdMaskType = static_cast<MaskScalarType>(maskThreshold);
   }
 
-  int minimumValue = (int)std::numeric_limits<ImageScalarType>::min();
-  int maximumValue = (int)std::numeric_limits<ImageScalarType>::max();
-  int rangeSize = maximumValue - minimumValue;
-
-  // Faster to preallocate a vector of the potential values between the minimum and maximum than to generate unique values using std::set
-  // Not scalable to any scalar range, so the preallocated array method is only used up to the maximum below.
-  size_t maximumSize = 1024 * 1024;
-  if (rangeSize * sizeof(int) <= maximumSize)
+  // Faster to preallocate a vector of all the potential values than to generate unique values using std::set.
+  // This is only feasible for integer scalar types with a small range (char and short types).
+  // Floating-point types must use std::set: their numeric_limits min() is the smallest positive value
+  // and casting their max() to int is undefined behavior.
+  if constexpr (std::numeric_limits<ImageScalarType>::is_integer && sizeof(ImageScalarType) <= sizeof(short))
   {
-    std::vector<int> arrayValues(rangeSize, 0);
+    const int minimumValue = static_cast<int>(std::numeric_limits<ImageScalarType>::lowest());
+    const int maximumValue = static_cast<int>(std::numeric_limits<ImageScalarType>::max());
+    std::vector<int> arrayValues(maximumValue - minimumValue + 1, 0);
     for (vtkIdType idxZ = 0; idxZ <= maxZ; idxZ++)
     {
       for (vtkIdType idxY = 0; idxY <= maxY; idxY++)
