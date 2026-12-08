@@ -149,6 +149,24 @@ class SlicerUtilVTKObservationMixinTests(unittest.TestCase):
         callback.assert_called_once()
         self.assertEqual(len(foo.Observations), 0)
 
+    def test_unhashableSources(self):
+        class UnhashableArray(vtk.vtkDoubleArray):
+            # Exercise VTK 9.7 array behavior on older VTK versions too.
+            __hash__ = None
+
+        first, second = UnhashableArray(), UnhashableArray()
+        mixin = VTKObservationMixin()
+        callback = unittest.mock.Mock()
+        event = vtk.vtkCommand.ModifiedEvent
+        for array in (first, second):
+            mixin.addObserver(array, event, callback)
+
+        mixin.removeObserver(first, event, callback)
+        first.Modified()
+        second.Modified()
+        callback.assert_called_once()
+        self.assertIs(callback.call_args.args[0], second)
+
     def test_removeObserver(self):
         foo = Foo()
         object = vtk.vtkObject()

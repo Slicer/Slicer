@@ -4,6 +4,7 @@ from __future__ import annotations
 # General
 #
 
+from collections.abc import MutableMapping
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -3171,11 +3172,48 @@ def updateVolumeFromITKImage(volumeNode, itkImage, deepCopy=True):
 #
 
 
+class _ObservedObjects(MutableMapping):
+    """Map observed sources to their events without hashing VTK objects."""
+
+    def __init__(self):
+        self._entries = {}
+
+    @staticmethod
+    def _key(obj):
+        from vtk import vtkObject
+
+        if isinstance(obj, vtkObject):
+            return obj.__this__
+        # Preserve dictionary-key semantics for existing Python adapters.
+        return (obj,) if type(obj).__hash__ is not None else id(obj)
+
+    def __getitem__(self, obj):
+        return self._entries[self._key(obj)][1]
+
+    def __setitem__(self, obj, events):
+        self._entries[self._key(obj)] = obj, events
+
+    def __delitem__(self, obj):
+        del self._entries[self._key(obj)]
+
+    def items(self):
+        return self._entries.values()
+
+    def __iter__(self):
+        return (obj for obj, _events in self.items())
+
+    def __len__(self):
+        return len(self._entries)
+
+    def clear(self):
+        self._entries.clear()
+
+
 class VTKObservationMixin:
     def __init__(self):
         super().__init__()
 
-        self.__observations = {}
+        self.__observations = _ObservedObjects()
         # {obj: {event: {method: (group, tag, priority)}}}
 
     @property
