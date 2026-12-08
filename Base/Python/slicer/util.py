@@ -3173,10 +3173,16 @@ def updateVolumeFromITKImage(volumeNode, itkImage, deepCopy=True):
 
 
 class _ObservedObjects(MutableMapping):
-    """Map observed sources to their events without hashing VTK objects."""
+    """Map each observed source to its events, preserving source insertion order.
+
+    VTK sources are weakly referenced by native identity so registrations survive
+    Python wrapper replacement. Python adapters must stay alive to remove their
+    observers through the same API that installed them.
+    """
 
     def __init__(self):
         self._entries = {}
+        self._nextSweep = 0
 
     @staticmethod
     def _key(obj):
@@ -3188,28 +3194,67 @@ class _ObservedObjects(MutableMapping):
         return (obj,) if type(obj).__hash__ is not None else id(obj)
 
     def __getitem__(self, obj):
-        return self._entries[self._key(obj)][1]
+        key = self._key(obj)
+        resolve, events = self._entries[key]
+        if resolve() is None:
+            # A new source can occupy the address of a deleted source.
+            del self._entries[key]
+            raise KeyError(key)
+        return events
+
+    @staticmethod
+    def _reference(obj):
+        from functools import partial
+
+        from slicer import vtkObserverManager
+        from vtk import vtkObject, vtkWeakReference
+
+        if not isinstance(obj, vtkObject):
+            return lambda: obj
+        reference = vtkWeakReference()
+        reference.Set(obj)
+        return partial(vtkObserverManager.GetLiveObject, reference)
 
     def __setitem__(self, obj, events):
-        self._entries[self._key(obj)] = obj, events
+        # Iteration discards expired sources. Also sweep as the index grows so
+        # clients that only add observers cannot accumulate dead entries forever.
+        if len(self._entries) >= self._nextSweep:
+            self._nextSweep = 2 * (len(self) + 1)
+        self._entries[self._key(obj)] = self._reference(obj), events
 
     def __delitem__(self, obj):
         del self._entries[self._key(obj)]
 
     def items(self):
-        return self._entries.values()
+        for key in list(self._entries):
+            entry = self._entries.get(key)
+            if entry is None:
+                continue
+            resolve, events = entry
+            obj = resolve()
+            if obj is None:
+                del self._entries[key]
+            else:
+                yield obj, events
 
     def __iter__(self):
         return (obj for obj, _events in self.items())
 
     def __len__(self):
-        return len(self._entries)
+        return sum(1 for _ in self.items())
 
     def clear(self):
         self._entries.clear()
+        self._nextSweep = 0
 
 
 class VTKObservationMixin:
+    """Track observers without owning their VTK sources.
+
+    Callbacks remain strongly referenced until removed or their expired source
+    is discarded during traversal or growth of the observation table.
+    """
+
     def __init__(self):
         super().__init__()
 
@@ -3226,40 +3271,49 @@ class VTKObservationMixin:
         ]
 
     def removeObservers(self, method=None):
-        if method is None:
-            for obj, _, _, _, tag, _ in self.Observations:
-                obj.RemoveObserver(tag)
-            self.__observations.clear()
-        else:
-            for obj, events in self.__observations.items():
-                for e, methods in events.items():
-                    if method in methods:
-                        _g, t, _p = methods.pop(method)
-                        obj.RemoveObserver(t)
+        for obj, events in list(self.__observations.items()):
+            for event, methods in list(events.items()):
+                callbacks = list(methods) if method is None else (method,)
+                for callback in callbacks:
+                    if callback in methods:
+                        self.__removeObserver(obj, event, callback, events)
 
     def addObserver(self, obj, event, method, group="none", priority=0.0):
         from warnings import warn
 
-        events = self.__observations.setdefault(obj, {})
-        methods = events.setdefault(event, {})
-
-        if method in methods:
+        events = self.__observations.get(obj, {})
+        if method in events.get(event, {}):
             warn("already has observer")
             return
 
         tag = obj.AddObserver(event, method, priority)
-        methods[method] = group, tag, priority
+        events = self.__observations.setdefault(obj, {})
+        events.setdefault(event, {})[method] = group, tag, priority
 
     def removeObserver(self, obj, event, method):
         from warnings import warn
 
-        try:
-            events = self.__observations[obj]
-            methods = events[event]
-            _group, tag, _priority = methods.pop(method)
-            obj.RemoveObserver(tag)
-        except KeyError:
+        events = self.__observations.get(obj, {})
+        if method not in events.get(event, {}):
             warn("does not have observer")
+            return
+        self.__removeObserver(obj, event, method, events)
+
+    def __removeObserver(self, obj, event, method, events):
+        methods = events[event]
+        registration = methods.pop(method)
+        if not methods:
+            del events[event]
+        if not events:
+            del self.__observations[obj]
+        _group, tag, _priority = registration
+        try:
+            obj.RemoveObserver(tag)
+        except Exception:
+            # An adapter may fail to remove the tag. Keep it available for retry.
+            events = self.__observations.setdefault(obj, {})
+            events.setdefault(event, {}).setdefault(method, registration)
+            raise
 
     def getObserver(self, obj, event, method, default=None):
         try:
@@ -3275,7 +3329,7 @@ class VTKObservationMixin:
 
     def observer(self, event, method, default=None):
         for obj, events in self.__observations.items():
-            if self.hasObserver(obj, event, method):
+            if method in events.get(event, {}):
                 return obj
 
         return default
