@@ -3172,75 +3172,126 @@ def updateVolumeFromITKImage(volumeNode, itkImage, deepCopy=True):
 
 
 class VTKObservationMixin:
+    """Mixin class for adding observers to VTK objects and keeping track of them.
+
+    Observing a VTK object does not keep the object alive, and observations of deleted VTK objects are forgotten,
+    which releases their callbacks. Other observed objects, such as parameter node wrappers, are kept alive while
+    they are observed.
+    """
+
     def __init__(self):
         super().__init__()
 
         self.__observations = {}
-        # {obj: {event: {method: (group, tag, priority)}}}
+        # {(objectKey, event, method): (getObject, group, tag, priority)}
+        self.__cleanupSize = 100
 
     @property
     def Observations(self):
         return [
             (obj, event, method, group, tag, priority)
-            for obj, events in self.__observations.items()
-            for event, methods in events.items()
-            for method, (group, tag, priority) in methods.items()
+            for obj, (_objectKey, event, method), (group, tag, priority) in self.__liveObservations()
         ]
 
     def removeObservers(self, method=None):
-        if method is None:
-            for obj, _, _, _, tag, _ in self.Observations:
-                obj.RemoveObserver(tag)
-            self.__observations.clear()
-        else:
-            for obj, events in self.__observations.items():
-                for e, methods in events.items():
-                    if method in methods:
-                        _g, t, _p = methods.pop(method)
-                        obj.RemoveObserver(t)
+        for obj, key, (_group, tag, _priority) in self.__liveObservations():
+            _objectKey, _event, observedMethod = key
+            if method is None or method == observedMethod:
+                self.__removeObservation(obj, key, tag)
 
     def addObserver(self, obj, event, method, group="none", priority=0.0):
         from warnings import warn
 
-        events = self.__observations.setdefault(obj, {})
-        methods = events.setdefault(event, {})
-
-        if method in methods:
+        if self.hasObserver(obj, event, method):
             warn("already has observer")
             return
 
+        if len(self.__observations) >= self.__cleanupSize:
+            # Forget observations of deleted objects, in case observations are never listed or removed
+            self.__liveObservations()
+            self.__cleanupSize = max(100, 2 * len(self.__observations))
+
+        getObject = self.__weakReference(obj)
         tag = obj.AddObserver(event, method, priority)
-        methods[method] = group, tag, priority
+        self.__observations[self.__key(obj, event, method)] = getObject, group, tag, priority
 
     def removeObserver(self, obj, event, method):
         from warnings import warn
 
-        try:
-            events = self.__observations[obj]
-            methods = events[event]
-            _group, tag, _priority = methods.pop(method)
-            obj.RemoveObserver(tag)
-        except KeyError:
+        observer = self.getObserver(obj, event, method)
+        if observer is None:
             warn("does not have observer")
+            return
+
+        _group, tag, _priority = observer
+        self.__removeObservation(obj, self.__key(obj, event, method), tag)
 
     def getObserver(self, obj, event, method, default=None):
+        key = self.__key(obj, event, method)
         try:
-            events = self.__observations[obj]
-            methods = events[event]
-            group, tag, priority = methods[method]
-            return group, tag, priority
+            getObject, group, tag, priority = self.__observations[key]
         except KeyError:
             return default
+        if getObject() is None:
+            # The observed object has been deleted and obj is another object at the same address
+            self.__observations.pop(key, None)
+            return default
+        return group, tag, priority
 
     def hasObserver(self, obj, event, method):
         return self.getObserver(obj, event, method) is not None
 
     def observer(self, event, method, default=None):
-        for obj, events in self.__observations.items():
-            if self.hasObserver(obj, event, method):
+        for obj, (_objectKey, observedEvent, observedMethod), _observer in self.__liveObservations():
+            if observedEvent == event and observedMethod == method:
                 return obj
 
         return default
+
+    def __liveObservations(self):
+        """Get (object, key, (group, tag, priority)) of observations and forget observations of deleted objects."""
+        liveObservations = []
+        for key, (getObject, group, tag, priority) in list(self.__observations.items()):
+            obj = getObject()
+            if obj is None:
+                self.__observations.pop(key, None)
+            else:
+                liveObservations.append((obj, key, (group, tag, priority)))
+        return liveObservations
+
+    def __removeObservation(self, obj, key, tag):
+        obj.RemoveObserver(tag)
+        # Forget the observation only after the observer is removed, so that removal can be retried if it failed
+        self.__observations.pop(key, None)
+
+    @staticmethod
+    def __key(obj, event, method):
+        import vtk
+
+        if isinstance(obj, vtk.vtkObject):
+            # VTK objects are identified by their address because their Python wrapper may be deleted and
+            # re-created, and it may not be hashable (for example, arrays in VTK 9.7)
+            return obj.__this__, event, method
+        try:
+            hash(obj)
+        except TypeError:
+            # Unhashable objects are identified by their identity. They are kept alive while they are observed.
+            return id(obj), event, method
+        return obj, event, method
+
+    @staticmethod
+    def __weakReference(obj):
+        """Get function that returns the object, or None if the object is deleted."""
+        import slicer
+        import vtk
+
+        if not isinstance(obj, vtk.vtkObject):
+            # Python object that forwards calls to a VTK object (for example, parameter node wrapper)
+            return lambda: obj
+
+        reference = slicer.vtkSlicerWeakReference()
+        reference.Set(obj)
+        return reference.Get
 
 
 def toVTKString(text):
