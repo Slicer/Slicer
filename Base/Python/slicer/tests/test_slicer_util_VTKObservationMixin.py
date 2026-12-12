@@ -1,5 +1,7 @@
+import gc
 import unittest
 import unittest.mock
+import weakref
 
 import vtk
 
@@ -122,32 +124,67 @@ class SlicerUtilVTKObservationMixinTests(unittest.TestCase):
         self.assertEqual(group, group_)
         self.assertEqual(priority, priority_)
 
-    @unittest.expectedFailure
     def test_releaseNodes(self):
-        """test_releaseNodes
+        """An observation must not keep its source alive (#6406, #6679)."""
+        events = []
 
-        This test was originally added following the introduction of :class:`weakref.WeakKeyDictionary`
-        ensuring the observed vtkObjects are garbage collected if all other references have been lost.
-        See https://github.com/Slicer/Slicer/issues/6406
+        class Receiver:
+            def onDelete(self, caller, event):
+                events.append(event)
 
-        The problem is that if an observer is attached to an object through :class:`slicer.util.VTKObservationMixin`,
-        and if a reference to the object is not kept in Python, then the observer was automatically garbage collected
-        from the :class:`weakref.WeakKeyDictionary` even if the VTK object still exists.
-        See https://github.com/Slicer/Slicer/issues/6610
-
-        Approaches for fixing this test are discussed in https://github.com/Slicer/Slicer/issues/6679
-        """
-        foo = Foo()
+        mixin = VTKObservationMixin()
         node = vtk.vtkObject()
-        callback = unittest.mock.Mock()
+        receiver = Receiver()
+        receiverRef = weakref.ref(receiver)
+        mixin.addObserver(node, vtk.vtkCommand.DeleteEvent, receiver.onDelete)
+        del receiver
 
-        foo.addObserver(node, vtk.vtkCommand.DeleteEvent, callback)
-
-        self.assertEqual(len(foo.Observations), 1)
-        callback.assert_not_called()
         del node
+        self.assertEqual(events, ["DeleteEvent"])
+        self.assertEqual(mixin.Observations, [])
+        self.assertIsNone(receiverRef())
+
+    def test_deleteEventDuringCleanup(self):
+        mixin = VTKObservationMixin()
+        source = vtk.vtkObject()
+        other = vtk.vtkObject()
+        callback = unittest.mock.Mock()
+        mixin.addObserver(source, vtk.vtkCommand.ModifiedEvent, callback)
+        mixin.addObserver(other, vtk.vtkCommand.ModifiedEvent, callback)
+
+        # A DeleteEvent can also be forwarded by a live source.
+        source.InvokeEvent(vtk.vtkCommand.DeleteEvent)
+        self.assertTrue(mixin.hasObserver(source, vtk.vtkCommand.ModifiedEvent, callback))
+
+        remaining = []
+
+        def onDelete(caller, event):
+            remaining.extend(row[0] for row in mixin.Observations)
+            mixin.removeObservers(callback)
+
+        source.AddObserver(vtk.vtkCommand.DeleteEvent, onDelete)
+        del source
+        self.assertEqual(remaining, [other])
+        other.Modified()
+        callback.assert_not_called()
+
+    def test_unhashableSources(self):
+        class UnhashableArray(vtk.vtkDoubleArray):
+            # Exercise VTK 9.7 array behavior on older VTK versions too.
+            __hash__ = None
+
+        first, second = UnhashableArray(), UnhashableArray()
+        mixin = VTKObservationMixin()
+        callback = unittest.mock.Mock()
+        event = vtk.vtkCommand.ModifiedEvent
+        for array in (first, second):
+            mixin.addObserver(array, event, callback)
+
+        mixin.removeObserver(first, event, callback)
+        first.Modified()
+        second.Modified()
         callback.assert_called_once()
-        self.assertEqual(len(foo.Observations), 0)
+        self.assertIs(callback.call_args.args[0], second)
 
     def test_removeObserver(self):
         foo = Foo()
@@ -186,35 +223,57 @@ class SlicerUtilVTKObservationMixinTests(unittest.TestCase):
 
         See https://github.com/Slicer/Slicer/issues/6610
         """
-        # Case 1: A reference to the object is kept in Python
+        # Case 1: The callback itself references its source. Its Python state
+        # must survive garbage collection while the registration is active.
+        calls = []
+
+        def observe(source):
+            def onModified(caller, event):
+                calls.append(caller is source)
+
+            mixin.addObserver(source, vtk.vtkCommand.ModifiedEvent, onModified)
+
+        collection = vtk.vtkCollection()
+        collection.AddItem(vtk.vtkObject())
+        mixin = VTKObservationMixin()
+        observe(collection.GetItemAsObject(0))
+        gc.collect()
+        collection.GetItemAsObject(0).Modified()
+        mixin.removeObservers()
+        collection.GetItemAsObject(0).Modified()
+        self.assertEqual(calls, [True])
+
+        # Case 2: The collection keeps the source alive across Python wrapper replacement.
         callback = unittest.mock.Mock()
         collection = vtk.vtkCollection()
         collection.AddItem(vtk.vtkObject())
-
+        mixin = VTKObservationMixin()
         obj = collection.GetItemAsObject(0)
-        mixin = VTKObservationMixin()
+        wrapper = weakref.ref(obj)
+        wrapperId = id(obj)
         mixin.addObserver(obj, vtk.vtkCommand.ModifiedEvent, callback)
+        del obj
+        self.assertIsNone(wrapper())
+
+        # Occupy freed wrapper memory so an id-based lookup cannot pass by coincidence.
+        otherWrappers = [vtk.vtkObject() for _ in range(100)]
+        replacement = collection.GetItemAsObject(0)
+        del otherWrappers
+        self.assertNotEqual(id(replacement), wrapperId)
+        self.assertTrue(mixin.hasObserver(replacement, vtk.vtkCommand.ModifiedEvent, callback))
 
         callback.assert_not_called()
-        obj.Modified()
+        replacement.Modified()
         callback.assert_called_once()
+
+        replacementRef = weakref.ref(replacement)
+        callback.reset_mock()  # Release the caller saved in the mock's call arguments.
+        del replacement
+        self.assertIsNone(replacementRef())
+
         mixin.removeObservers()
-        obj.Modified()
-        callback.assert_called_once()
-
-        # Case 2: There is no object reference kept in Python
-        callback = unittest.mock.Mock()
-        collection = vtk.vtkCollection()
-        collection.AddItem(vtk.vtkObject())
-        mixin = VTKObservationMixin()
-        mixin.addObserver(collection.GetItemAsObject(0), vtk.vtkCommand.ModifiedEvent, callback)
-
+        collection.GetItemAsObject(0).Modified()
         callback.assert_not_called()
-        collection.GetItemAsObject(0).Modified()
-        callback.assert_called_once()
-        mixin.removeObservers()
-        collection.GetItemAsObject(0).Modified()
-        callback.assert_called_once()
 
     def test_removeObservers(self):
         foo = Foo()

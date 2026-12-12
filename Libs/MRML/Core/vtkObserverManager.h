@@ -28,6 +28,7 @@ class vtkCallbackCommand;
 class vtkIntArray;
 class vtkFloatArray;
 class vtkUnsignedLongArray;
+class vtkWeakReference;
 
 #ifndef vtkObjectPointer
 # define vtkObjectPointer(xx) (reinterpret_cast<vtkObject**>((xx)))
@@ -45,6 +46,11 @@ public:
   static vtkObserverManager* New();
   vtkTypeMacro(vtkObserverManager, vtkObject);
   void PrintSelf(ostream& os, vtkIndent indent) override;
+
+  /// Resolve a weak reference for use in an observer callback. Return nullptr once
+  /// finalization has begun, even while DeleteEvent is still being dispatched.
+  /// As with vtkWeakReference::Get(), callers must synchronize with deletion on other threads.
+  static vtkObject* GetLiveObject(vtkWeakReference* reference);
 
   /// set vtkObject to a specified pointer and remove all observers for all events
   void SetObject(vtkObject** nodePtr, vtkObject* node);
