@@ -441,6 +441,11 @@ void qSlicerSegmentationsModuleWidget::onAddSegment()
 
   // Create empty segment in current segmentation
   std::string addedSegmentID = currentSegmentationNode->GetSegmentation()->AddEmptySegment(d->SegmentsTableView->textFilter().toStdString());
+  if (addedSegmentID.empty())
+  {
+    qWarning() << Q_FUNC_INFO << ": Failed to add segment";
+    return;
+  }
   int status = 0;
   for (int i = 0; i < vtkSlicerSegmentationsModuleLogic::LastStatus; ++i)
   {
@@ -453,12 +458,10 @@ void qSlicerSegmentationsModuleWidget::onAddSegment()
   vtkSlicerSegmentationsModuleLogic::SetSegmentStatus(currentSegmentationNode->GetSegmentation()->GetSegment(addedSegmentID), status);
 
   // Select the new segment
-  if (!addedSegmentID.empty())
-  {
-    QStringList segmentIDList;
-    segmentIDList << QString(addedSegmentID.c_str());
-    d->SegmentsTableView->setSelectedSegmentIDs(segmentIDList);
-  }
+  QStringList segmentIDList;
+  segmentIDList << QString(addedSegmentID.c_str());
+  d->SegmentsTableView->setSelectedSegmentIDs(segmentIDList);
+  d->SegmentsTableView->scrollToSegment(QString(addedSegmentID.c_str()));
 
   // Assign the new segment the terminology of the (now second) last segment
   if (currentSegmentationNode->GetSegmentation()->GetNumberOfSegments() > 1)

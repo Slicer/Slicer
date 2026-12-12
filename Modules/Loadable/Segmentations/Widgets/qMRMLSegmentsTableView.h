@@ -151,6 +151,12 @@ public slots:
   /// Set MRML scene
   void setMRMLScene(vtkMRMLScene* newScene) override;
 
+  /// Scroll the table to make the segment visible.
+  /// The table is not scrolled if the segment is already visible or not displayed in the table.
+  /// Selecting segments does not scroll the table, call this method where scrolling is desired,
+  /// such as after adding a segment or moving the selection to the previous/next segment.
+  void scrollToSegment(const QString& segmentID);
+
   /// Set selection mode in the table. Input value is int for Python compatibility. Actual values are
   /// defined in QAbstractItemView::SelectionMode. For example, QAbstractItemView::NoSelection,
   /// QAbstractItemView::SingleSelection, QAbstractItemView::ExtendedSelection.
