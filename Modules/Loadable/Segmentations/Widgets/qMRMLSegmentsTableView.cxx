@@ -208,6 +208,9 @@ public:
   /// Creates a flat colored QToolButton for the color cell at the given proxy row.
   void setupColorButton(int row);
 
+  /// Creates a button that can be placed in a cell of the table (icon and action are not set).
+  QToolButton* createRowButton() const;
+
 public:
   /// Segmentation MRML node containing shown segments
   vtkWeakPointer<vtkMRMLSegmentationNode> SegmentationNode;
@@ -316,6 +319,14 @@ void qMRMLSegmentsTableViewPrivate::init()
   this->SegmentsTable->horizontalHeader()->setStretchLastSection(false);
   this->SegmentsTable->verticalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
 
+  // The buttons in a row are taller than the text and they are created some time after the row is added.
+  // Set the minimum row height to the height of a row with buttons, so that the row height (and so the scroll range
+  // of the table) does not change when the buttons are created. Without this, a segment that has just been added
+  // to the end of the list may not be completely visible.
+  QScopedPointer<QToolButton> rowButton(this->createRowButton());
+  int rowHeight = rowButton->sizeHint().height() + (this->SegmentsTable->showGrid() ? 1 : 0);
+  this->SegmentsTable->verticalHeader()->setMinimumSectionSize(rowHeight);
+
   // Select rows
   this->SegmentsTable->setSelectionBehavior(QAbstractItemView::SelectRows);
 
@@ -418,6 +429,18 @@ void qMRMLSegmentsTableViewPrivate::setMessage(const QString& message)
 }
 
 //-----------------------------------------------------------------------------
+QToolButton* qMRMLSegmentsTableViewPrivate::createRowButton() const
+{
+  QToolButton* button = new QToolButton();
+  button->setAutoRaise(true);
+  button->setFocusPolicy(Qt::NoFocus);
+  int iconSize = button->style()->pixelMetric(QStyle::PM_SmallIconSize);
+  button->setIconSize(QSize(iconSize, iconSize));
+  button->setStyleSheet("QToolButton { padding: 0px; }");
+  return button;
+}
+
+//-----------------------------------------------------------------------------
 void qMRMLSegmentsTableViewPrivate::setupVisibilityButton(int row)
 {
   Q_Q(qMRMLSegmentsTableView);
@@ -428,12 +451,7 @@ void qMRMLSegmentsTableViewPrivate::setupVisibilityButton(int row)
   }
   QString segmentId = this->SortFilterModel->segmentIDFromIndex(proxyIndex);
 
-  auto* button = new QToolButton();
-  button->setAutoRaise(true);
-  button->setFocusPolicy(Qt::NoFocus);
-  int iconSize = button->style()->pixelMetric(QStyle::PM_SmallIconSize);
-  button->setIconSize(QSize(iconSize, iconSize));
-  button->setStyleSheet("QToolButton { padding: 0px; }");
+  QToolButton* button = this->createRowButton();
   button->setIcon(proxyIndex.data(qMRMLSegmentsModel::VisibilityIconRole).value<QIcon>());
 
   QObject::connect(button,
@@ -463,12 +481,7 @@ void qMRMLSegmentsTableViewPrivate::setupStatusButton(int row)
   }
   QString segmentId = this->SortFilterModel->segmentIDFromIndex(proxyIndex);
 
-  auto* button = new QToolButton();
-  button->setAutoRaise(true);
-  button->setFocusPolicy(Qt::NoFocus);
-  int iconSize = button->style()->pixelMetric(QStyle::PM_SmallIconSize);
-  button->setIconSize(QSize(iconSize, iconSize));
-  button->setStyleSheet("QToolButton { padding: 0px; }");
+  QToolButton* button = this->createRowButton();
   button->setIcon(proxyIndex.data(qMRMLSegmentsModel::StatusIconRole).value<QIcon>());
 
   QObject::connect(button,
@@ -510,12 +523,7 @@ void qMRMLSegmentsTableViewPrivate::setupColorButton(int row)
     return;
   }
 
-  auto* button = new QToolButton();
-  button->setAutoRaise(true);
-  button->setFocusPolicy(Qt::NoFocus);
-  int iconSize = button->style()->pixelMetric(QStyle::PM_SmallIconSize);
-  button->setIconSize(QSize(iconSize, iconSize));
-  button->setStyleSheet("QToolButton { padding: 0px; }");
+  QToolButton* button = this->createRowButton();
   button->setIcon(colorSwatchIcon(proxyIndex.data(qMRMLSegmentsModel::ColorRole).value<QColor>()));
 
   QPersistentModelIndex persistentIndex(proxyIndex);
@@ -1113,6 +1121,21 @@ void qMRMLSegmentsTableView::setSelectedSegmentIDs(QStringList segmentIDs)
     // The list of segment IDs was either empty, or all IDs were invalid.
     d->SegmentsTable->selectionModel()->clearSelection();
   }
+}
+
+//-----------------------------------------------------------------------------
+void qMRMLSegmentsTableView::scrollToSegment(const QString& segmentID)
+{
+  Q_D(qMRMLSegmentsTableView);
+  // Use the name column, because it is always shown (QTableView::scrollTo does nothing if the column is hidden)
+  QModelIndex index = d->SortFilterModel->indexFromSegmentID(segmentID, d->Model->nameColumn());
+  if (!index.isValid())
+  {
+    // Segment is not in the table (for example, filtered out)
+    return;
+  }
+  // The table is not scrolled if the segment is already visible
+  d->SegmentsTable->scrollTo(index);
 }
 
 //-----------------------------------------------------------------------------
