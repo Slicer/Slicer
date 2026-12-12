@@ -27,6 +27,8 @@ class SegmentationWidgetsTest1(ScriptedLoadableModuleTest):
         self.TestSection_02_qMRMLSegmentsTableView()
         self.TestSection_03_qMRMLSegmentationGeometryWidget()
         self.TestSection_04_qMRMLSegmentEditorWidget()
+        self.TestSection_05_qMRMLSegmentsTableViewScrollToSelection()
+        self.TestSection_06_qMRMLSegmentEditorWidgetScrollToSegment()
 
         logging.info("Test finished")
 
@@ -428,3 +430,112 @@ class SegmentationWidgetsTest1(ScriptedLoadableModuleTest):
         segmentEditorWidget.selectNextSegment()
         self.assertEqual(self.segmentEditorNode.GetSelectedSegmentID(), firstSegmentID)
         slicer.util.delayDisplay("Wrap around segments")
+
+    # ------------------------------------------------------------------------------
+    def TestSection_05_qMRMLSegmentsTableViewScrollToSelection(self):
+        logging.info("Test section 5: qMRMLSegmentsTableView scroll to selection")
+
+        # Selecting a segment must not scroll the table, but scrollToSegment() must make it visible (see issue #9562)
+        manySegmentsNode = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLSegmentationNode")
+        manySegmentsNode.CreateDefaultDisplayNodes()
+        for segmentIndex in range(40):
+            manySegmentsNode.GetSegmentation().AddEmptySegment("", f"segment_{segmentIndex}")
+
+        segmentsTableView = slicer.qMRMLSegmentsTableView()
+        segmentsTableView.setMRMLScene(slicer.mrmlScene)
+        segmentsTableView.setSegmentationNode(manySegmentsNode)
+        tableWidget = segmentsTableView.tableWidget()
+        tableWidget.setFixedHeight(150)
+        segmentsTableView.show()
+        slicer.app.processEvents()
+
+        lastSegmentID = manySegmentsNode.GetSegmentation().GetNthSegmentID(39)
+        lastSegmentIndex = segmentsTableView.sortFilterProxyModel().indexFromSegmentID(lastSegmentID)
+        self.assertFalse(tableWidget.viewport().rect.contains(tableWidget.visualRect(lastSegmentIndex)))
+
+        segmentsTableView.setSelectedSegmentIDs([lastSegmentID])
+        slicer.app.processEvents()
+        self.assertFalse(tableWidget.viewport().rect.contains(tableWidget.visualRect(lastSegmentIndex)))
+
+        segmentsTableView.scrollToSegment(lastSegmentID)
+        slicer.app.processEvents()
+        self.assertTrue(tableWidget.viewport().rect.contains(tableWidget.visualRect(lastSegmentIndex)))
+        slicer.util.delayDisplay("Scrolled to selected segment")
+
+        segmentsTableView.setSegmentationNode(None)
+        slicer.mrmlScene.RemoveNode(manySegmentsNode)
+
+    # ------------------------------------------------------------------------------
+    def TestSection_06_qMRMLSegmentEditorWidgetScrollToSegment(self):
+        logging.info("Test section 6: qMRMLSegmentEditorWidget scroll to segment")
+
+        # Adding a segment and selecting the previous/next segment must scroll the table (see issue #9562)
+        manySegmentsNode = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLSegmentationNode")
+        manySegmentsNode.CreateDefaultDisplayNodes()
+        for segmentIndex in range(40):
+            manySegmentsNode.GetSegmentation().AddEmptySegment("", f"segment_{segmentIndex}")
+        segmentation = manySegmentsNode.GetSegmentation()
+
+        # Adding segments in the segment editor requires a source volume and reference geometry
+        sourceImageData = vtk.vtkImageData()
+        sourceImageData.SetDimensions(10, 10, 10)
+        sourceImageData.AllocateScalars(vtk.VTK_UNSIGNED_CHAR, 1)
+        sourceVolumeNode = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLScalarVolumeNode")
+        sourceVolumeNode.SetAndObserveImageData(sourceImageData)
+        manySegmentsNode.SetReferenceImageGeometryParameterFromVolumeNode(sourceVolumeNode)
+
+        segmentEditorNode = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLSegmentEditorNode")
+        segmentEditorWidget = slicer.qMRMLSegmentEditorWidget()
+        segmentEditorWidget.setMRMLSegmentEditorNode(segmentEditorNode)
+        segmentEditorWidget.setMRMLScene(slicer.mrmlScene)
+        segmentEditorWidget.setSegmentationNode(manySegmentsNode)
+        segmentEditorWidget.setSourceVolumeNode(sourceVolumeNode)
+        segmentsTableView = slicer.util.findChild(segmentEditorWidget, "SegmentsTableView")
+        tableWidget = segmentsTableView.tableWidget()
+        tableWidget.setFixedHeight(150)
+        segmentEditorWidget.show()
+        slicer.app.processEvents()
+
+        def isSegmentVisible(segmentID):
+            index = segmentsTableView.sortFilterProxyModel().indexFromSegmentID(segmentID)
+            return tableWidget.viewport().rect.contains(tableWidget.visualRect(index))
+
+        # Selecting a segment through the segment editor node does not scroll the table
+        segmentEditorNode.SetSelectedSegmentID(segmentation.GetNthSegmentID(30))
+        slicer.app.processEvents()
+        self.assertFalse(isSegmentVisible(segmentation.GetNthSegmentID(30)))
+
+        # Next segment scrolls the table
+        segmentEditorWidget.selectNextSegment()
+        slicer.app.processEvents()
+        self.assertEqual(segmentEditorNode.GetSelectedSegmentID(), segmentation.GetNthSegmentID(31))
+        self.assertTrue(isSegmentVisible(segmentation.GetNthSegmentID(31)))
+
+        # Previous segment scrolls the table
+        tableWidget.scrollToBottom()
+        segmentEditorNode.SetSelectedSegmentID(segmentation.GetNthSegmentID(1))
+        slicer.app.processEvents()
+        self.assertFalse(isSegmentVisible(segmentation.GetNthSegmentID(1)))
+        segmentEditorWidget.selectPreviousSegment()
+        slicer.app.processEvents()
+        self.assertEqual(segmentEditorNode.GetSelectedSegmentID(), segmentation.GetNthSegmentID(0))
+        self.assertTrue(isSegmentVisible(segmentation.GetNthSegmentID(0)))
+
+        # Adding a segment scrolls the table to the new segment (added at the end)
+        tableWidget.scrollToTop()
+        slicer.app.processEvents()
+        addSegmentButton = slicer.util.findChild(segmentEditorWidget, "AddSegmentButton")
+        self.assertTrue(addSegmentButton.enabled)
+        addSegmentButton.click()
+        slicer.app.processEvents()
+        self.assertEqual(segmentation.GetNumberOfSegments(), 41)
+        newSegmentID = segmentation.GetNthSegmentID(40)
+        self.assertEqual(segmentEditorNode.GetSelectedSegmentID(), newSegmentID)
+        self.assertTrue(isSegmentVisible(newSegmentID))
+        slicer.util.delayDisplay("Segment editor scrolled to segment")
+
+        segmentEditorWidget.setSegmentationNode(None)
+        segmentEditorWidget.setMRMLSegmentEditorNode(None)
+        slicer.mrmlScene.RemoveNode(segmentEditorNode)
+        slicer.mrmlScene.RemoveNode(manySegmentsNode)
+        slicer.mrmlScene.RemoveNode(sourceVolumeNode)
