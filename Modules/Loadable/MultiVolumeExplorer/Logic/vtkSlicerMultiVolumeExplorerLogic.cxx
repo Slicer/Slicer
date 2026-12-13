@@ -206,9 +206,7 @@ int vtkSlicerMultiVolumeExplorerLogic::ProcessDICOMSeries(std::string dir, std::
   }
 
   ReaderType::DictionaryArrayRawPointer inputDict = reader->GetMetaDataDictionaryArray();
-  int nSlices = inputDict->size();
-
-  nSlices = filenames.size();
+  int nSlices = filenames.size();
   // std::string sortTag = "0018|1060"; // DCE GE: trigger time
   std::string sortTag = dcmTag;
   std::string tagVal;
