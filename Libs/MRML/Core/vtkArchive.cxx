@@ -555,14 +555,11 @@ bool vtkArchive::UnZip(const char* zipFileName, const char* destinationDirectory
   diskDestination = archive_write_disk_new();
   archive_write_disk_set_standard_lookup(diskDestination);
 
-  // Constrain extraction to destinationDirectory: honor libarchive's standard                                                                                               
-  // safe-extraction options so entries cannot be written outside the target                                                                                                 
-  // directory via ".." components, absolute paths, or symlinks.                                                                                                             
-  archive_write_disk_set_options(diskDestination,                                                                                                                            
-                                 ARCHIVE_EXTRACT_SECURE_NODOTDOT                                                                                                             
-                                 | ARCHIVE_EXTRACT_SECURE_NOABSOLUTEPATHS                                                                                                    
-                                 | ARCHIVE_EXTRACT_SECURE_SYMLINKS);
-  
+  // Constrain extraction to destinationDirectory: honor libarchive's standard
+  // safe-extraction options so entries cannot be written outside the target
+  // directory via ".." components, absolute paths, or symlinks.
+  archive_write_disk_set_options(diskDestination, ARCHIVE_EXTRACT_SECURE_NODOTDOT | ARCHIVE_EXTRACT_SECURE_NOABSOLUTEPATHS | ARCHIVE_EXTRACT_SECURE_SYMLINKS);
+
   for (;;)
   {
     // for each file entry
