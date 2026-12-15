@@ -97,15 +97,12 @@ class SelfTestsWidget(ScriptedLoadableModuleWidget):
         self.runAll.connect("clicked()", self.onRunAll)
 
         self.testButtons = {}
-        self.testMapper = qt.QSignalMapper()
-        self.testMapper.connect("mapped(const QString&)", self.onRun)
         testKeys = sorted(slicer.selfTests.keys())
         for test in testKeys:
             self.testButtons[test] = qt.QPushButton(test)
             self.testButtons[test].setToolTip(slicer.selfTests[test].__doc__)
             self.testList.layout().addWidget(self.testButtons[test])
-            self.testMapper.setMapping(self.testButtons[test], test)
-            self.testButtons[test].connect("clicked()", self.testMapper, "map()")
+            self.testButtons[test].connect("clicked()", lambda test=test: self.onRun(test))
 
         # Add spacer to layout
         self.layout.addStretch(1)
