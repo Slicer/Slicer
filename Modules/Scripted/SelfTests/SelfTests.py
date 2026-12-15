@@ -146,6 +146,10 @@ class SelfTestsLogic:
             tests = list(self.selfTests.keys())
 
         for test in tests:
+            if test in self.passed:
+                self.passed.remove(test)
+            if test in self.failed:
+                self.failed.remove(test)
             try:
                 result = self.selfTests[test]()
                 self.passed.append(test)
