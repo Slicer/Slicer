@@ -325,7 +325,11 @@ class AbstractScriptedSegmentEditorAutoCompleteEffect(AbstractScriptedSegmentEdi
         self.reset()
 
     def onApply(self):
+        previewUpdatePending = self.delayedAutoUpdateTimer.isActive()
         self.delayedAutoUpdateTimer.stop()
+        if previewUpdatePending:
+            # The pending update has not run yet: recompute so the preview includes the last change.
+            self.onPreview()
         self.observeSegmentation(False)
 
         segmentationNode = self.scriptedEffect.parameterSetNode().GetSegmentationNode()
