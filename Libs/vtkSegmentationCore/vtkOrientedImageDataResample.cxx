@@ -26,6 +26,7 @@
 // VTK includes
 #include <vtkAppendPolyData.h>
 #include <vtkBoundingBox.h>
+#include <vtkDataArray.h>
 #include <vtkGeneralTransform.h>
 #include <vtkImageCast.h>
 #include <vtkImageConstantPad.h>
@@ -578,11 +579,175 @@ bool vtkOrientedImageDataResample::IsEqual(vtkMatrix4x4* lhs, vtkMatrix4x4* rhs)
 }
 
 //----------------------------------------------------------------------------
+// A cropped segmentation usually still touches all six faces after a local edit.
+// Search from the outside in, stopping along each axis once both bounds are known.
+template <typename T>
+static void CalculateContiguousImageExtent(const T* data, const int wholeExt[6], int effectiveExtent[6], T threshold)
+{
+  const vtkIdType nx = static_cast<vtkIdType>(wholeExt[1]) - wholeExt[0] + 1;
+  const vtkIdType ny = static_cast<vtkIdType>(wholeExt[3]) - wholeExt[2] + 1;
+  const vtkIdType nz = static_cast<vtkIdType>(wholeExt[5]) - wholeExt[4] + 1;
+  if (nx <= 0 || ny <= 0 || nz <= 0)
+  {
+    return;
+  }
+  const vtkIdType plane = nx * ny;
+
+  // Scan contiguous blocks to allow vectorization even for an empty labelmap.
+  constexpr vtkIdType blockSize = 64 / sizeof(T);
+  auto containsForeground = [threshold](const T* values, vtkIdType count)
+  {
+    for (; count >= blockSize; values += blockSize, count -= blockSize)
+    {
+      bool found = false;
+      for (vtkIdType i = 0; i < blockSize; ++i)
+      {
+        found |= values[i] > threshold;
+      }
+      if (found)
+      {
+        return true;
+      }
+    }
+    return std::any_of(values, values + count, [threshold](T value) { return value > threshold; });
+  };
+
+  // A single foreground voxel proves a bound. Only search outside bounds
+  // already established by an earlier slice or row.
+  auto expand = [](vtkIdType length, vtkIdType& low, vtkIdType& high, auto occupied)
+  {
+    for (vtkIdType i = 0; i < low; ++i)
+    {
+      if (occupied(i))
+      {
+        low = i;
+        high = std::max(high, low);
+        break;
+      }
+    }
+    for (vtkIdType i = length - 1; i > high && low < length; --i)
+    {
+      if (occupied(i))
+      {
+        high = i;
+        break;
+      }
+    }
+  };
+
+  // Find the first and last occupied slices. Try the center first for
+  // compact objects, but always check the rest if the center is empty.
+  vtkIdType zMin = nz;
+  vtkIdType zMax = -1;
+  auto sliceOccupied = [&](vtkIdType z)
+  {
+    const T* slice = data + z * plane;
+    return slice[(ny / 2) * nx + nx / 2] > threshold || containsForeground(slice, plane);
+  };
+  expand(nz, zMin, zMax, sliceOccupied);
+  if (zMin == nz)
+  {
+    return;
+  }
+
+  vtkIdType yMin = ny;
+  vtkIdType yMax = -1;
+  vtkIdType xMin = nx;
+  vtkIdType xMax = -1;
+  auto scanRow = [&](const T* row) { expand(nx, xMin, xMax, [&](vtkIdType x) { return row[x] > threshold; }); };
+  auto scanSlice = [&](vtkIdType z)
+  {
+    auto rowOccupied = [&](vtkIdType y)
+    {
+      const T* row = data + z * plane + y * nx;
+      if (!containsForeground(row, nx))
+      {
+        return false;
+      }
+      scanRow(row);
+      return true;
+    };
+    expand(ny, yMin, yMax, rowOccupied);
+  };
+
+  // A central cross-section often establishes all four remaining bounds.
+  // Try both end slices next, then check any remaining slices as needed.
+  const vtkIdType middle = zMin + (zMax - zMin) / 2;
+  scanRow(data + middle * plane + (ny / 2) * nx);
+  scanSlice(middle);
+  scanSlice(zMin);
+  scanSlice(zMax);
+  for (vtkIdType z = zMin + 1; z < zMax && (yMin > 0 || yMax < ny - 1); ++z)
+  {
+    if (z != middle)
+    {
+      scanSlice(z);
+    }
+  }
+
+  // Widely separated strokes may touch both X faces. When many columns
+  // remain unchecked, probe the endpoints before scanning entire rows.
+  auto visitRows = [&](auto visit)
+  {
+    for (vtkIdType z = zMin; z <= zMax; ++z)
+    {
+      const T* slice = data + z * plane;
+      for (vtkIdType y = yMin; y <= yMax; ++y)
+      {
+        if (xMin == 0 && xMax == nx - 1)
+        {
+          return;
+        }
+        visit(slice + y * nx);
+      }
+    }
+  };
+  if (xMin >= blockSize || nx - 1 - xMax >= blockSize)
+  {
+    visitRows(
+      [&](const T* row)
+      {
+        if (row[0] > threshold)
+        {
+          xMin = 0;
+        }
+        if (row[nx - 1] > threshold)
+        {
+          xMax = nx - 1;
+        }
+      });
+  }
+  visitRows(scanRow);
+
+  effectiveExtent[0] = static_cast<int>(wholeExt[0] + xMin);
+  effectiveExtent[1] = static_cast<int>(wholeExt[0] + xMax);
+  effectiveExtent[2] = static_cast<int>(wholeExt[2] + yMin);
+  effectiveExtent[3] = static_cast<int>(wholeExt[2] + yMax);
+  effectiveExtent[4] = static_cast<int>(wholeExt[4] + zMin);
+  effectiveExtent[5] = static_cast<int>(wholeExt[4] + zMax);
+}
+
+//----------------------------------------------------------------------------
 template <typename T>
 void CalculateEffectiveExtentGeneric(vtkOrientedImageData* image, int effectiveExtent[6], T threshold)
 {
-  // Get increments to march through image
-  int* wholeExt = image->GetExtent();
+  vtkOrientedImageDataResample::InvalidateExtent(effectiveExtent);
+  const T* data = static_cast<const T*>(image->GetScalarPointer());
+  if (!data)
+  {
+    return;
+  }
+
+  const int* wholeExt = image->GetExtent();
+  vtkDataArray* scalars = image->GetPointData()->GetScalars();
+  if (scalars->GetNumberOfComponents() == 1 && scalars->HasStandardMemoryLayout())
+  {
+    if (scalars->GetNumberOfTuples() >= image->GetNumberOfPoints())
+    {
+      CalculateContiguousImageExtent(data, wholeExt, effectiveExtent, threshold);
+    }
+    return;
+  }
 
   effectiveExtent[0] = wholeExt[1] + 1;
   effectiveExtent[1] = wholeExt[0] - 1;
@@ -590,12 +755,6 @@ void CalculateEffectiveExtentGeneric(vtkOrientedImageData* image, int effectiveE
   effectiveExtent[3] = wholeExt[2] - 1;
   effectiveExtent[4] = wholeExt[5] + 1;
   effectiveExtent[5] = wholeExt[4] - 1;
-
-  if (image->GetScalarPointer() == nullptr)
-  {
-    // no image data is allocated, return with empty extent
-    return;
-  }
 
   // Loop through output pixels
   for (int k = wholeExt[4]; k <= wholeExt[5]; k++)
