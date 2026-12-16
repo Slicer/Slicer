@@ -29,6 +29,7 @@
 
 // STD includes
 #include <iostream>
+#include <limits>
 
 // SegmentationCore includes
 #include "vtkSegmentation.h"
@@ -45,6 +46,62 @@ int CreateCubeLabelmap(vtkOrientedImageData* imageData, int extent[6]);
 
 void SetReferenceGeometry(vtkSegmentation*);
 
+//----------------------------------------------------------------------------
+bool TestEffectiveExtent()
+{
+  vtkNew<vtkOrientedImageData> image;
+  image->SetExtent(-65, 65, -5, 5, 10, 18);
+  image->AllocateScalars(VTK_FLOAT, 1);
+  constexpr float threshold = 0.5f;
+  auto checkExtent = [&](const int expected[6])
+  {
+    int actual[6];
+    const bool valid = vtkOrientedImageDataResample::CalculateEffectiveExtent(image, actual, threshold);
+    if (valid != (expected[0] <= expected[1]))
+    {
+      std::cerr << "Unexpected effective extent validity" << std::endl;
+      return false;
+    }
+    for (int i = 0; i < 6; ++i)
+    {
+      if (actual[i] != expected[i])
+      {
+        std::cerr << "Effective extent mismatch at index " << i << ": expected " << expected[i] << ", got " << actual[i] << std::endl;
+        return false;
+      }
+    }
+    return true;
+  };
+
+  // Neither equality nor NaN counts as foreground.
+  vtkOrientedImageDataResample::FillImage(image, threshold);
+  image->SetScalarComponentFromFloat(0, 0, 14, 0, std::numeric_limits<float>::quiet_NaN());
+  const int empty[6] = { 0, -1, 0, -1, 0, -1 };
+  if (!checkExtent(empty))
+  {
+    return false;
+  }
+
+  // Put each extreme on a different voxel and leave the central slice empty.
+  image->SetScalarComponentFromFloat(0, 0, 10, 0, 1);
+  image->SetScalarComponentFromFloat(0, 0, 18, 0, 1);
+  image->SetScalarComponentFromFloat(0, -5, 12, 0, 1);
+  image->SetScalarComponentFromFloat(0, 5, 16, 0, 1);
+  image->SetScalarComponentFromFloat(-65, 1, 13, 0, 1);
+  image->SetScalarComponentFromFloat(65, -1, 15, 0, 1);
+  if (!checkExtent(image->GetExtent()))
+  {
+    return false;
+  }
+
+  // Erasing a face must shrink the box, even if a distant voxel survives.
+  image->SetScalarComponentFromFloat(-65, 1, 13, 0, 0);
+  image->SetScalarComponentFromFloat(-17, 2, 15, 0, 1);
+  const int cropped[6] = { -17, 65, -5, 5, 10, 18 };
+  return checkExtent(cropped);
+}
+
+//----------------------------------------------------------------------------
 bool TestSharedLabelmapConversion()
 {
   // Generate sphere models
@@ -423,6 +480,11 @@ int vtkSegmentationTest2(int vtkNotUsed(argc), char* vtkNotUsed(argv)[])
   // Register converter rules
   vtkSegmentationConverterFactory::GetInstance()->RegisterConverterRule(vtkSmartPointer<vtkBinaryLabelmapToClosedSurfaceConversionRule>::New());
   vtkSegmentationConverterFactory::GetInstance()->RegisterConverterRule(vtkSmartPointer<vtkClosedSurfaceToBinaryLabelmapConversionRule>::New());
+
+  if (!TestEffectiveExtent())
+  {
+    return EXIT_FAILURE;
+  }
 
   if (!TestSharedLabelmapConversion())
   {
