@@ -28,6 +28,7 @@
 #include <vtkImageAccumulate.h>
 
 // STD includes
+#include <cmath>
 #include <iostream>
 
 // SegmentationCore includes
@@ -418,6 +419,67 @@ bool TestLabelmapValidation()
 }
 
 //----------------------------------------------------------------------------
+bool TestFillImage()
+{
+  // Exercise the parallel path with a non-zero extent and a short final chunk.
+  vtkNew<vtkOrientedImageData> image;
+  image->SetExtent(-3, 509, 2, 513, -1, 14);
+  image->AllocateScalars(VTK_UNSIGNED_CHAR, 1);
+  vtkOrientedImageDataResample::FillImage(image, 9);
+  double range[2];
+  image->GetScalarRange(range);
+  if (range[0] != 9 || range[1] != 9)
+  {
+    std::cerr << "Full image fill failed" << std::endl;
+    return false;
+  }
+
+  // The reset must invalidate the cached scalar range.
+  vtkMTimeType before = image->GetMTime();
+  vtkOrientedImageDataResample::FillImage(image, 0);
+  image->GetScalarRange(range);
+  if (image->GetMTime() <= before || range[0] != 0 || range[1] != 0)
+  {
+    std::cerr << "Labelmap reset failed" << std::endl;
+    return false;
+  }
+
+  // Fill one row in a multicomponent image and check both adjacent rows.
+  int full[6] = { -2, 3, -1, 1, 2, 2 };
+  image->SetExtent(full);
+  image->AllocateScalars(VTK_FLOAT, 3);
+  vtkOrientedImageDataResample::FillImage(image, -0.0, full);
+  int part[6] = { -1, 1, 0, 0, 2, 2 };
+  vtkOrientedImageDataResample::FillImage(image, 5.5, part);
+  for (int j = -1; j <= 1; ++j)
+  {
+    for (int i = -2; i <= 3; ++i)
+    {
+      for (int c = 0; c < 3; ++c)
+      {
+        const double value = image->GetScalarComponentAsDouble(i, j, 2, c);
+        const bool inside = j == 0 && i >= -1 && i <= 1;
+        if (inside ? value != 5.5 : (value != 0.0 || !std::signbit(value)))
+        {
+          std::cerr << "Unexpected fill at " << i << ", " << j << " component " << c << std::endl;
+          return false;
+        }
+      }
+    }
+  }
+
+  before = image->GetMTime();
+  int empty[6] = { 0, -1, 0, -1, 0, -1 };
+  vtkOrientedImageDataResample::FillImage(image, 9.0, empty);
+  if (image->GetMTime() != before)
+  {
+    std::cerr << "Empty extent modified the image" << std::endl;
+    return false;
+  }
+  return true;
+}
+
+//----------------------------------------------------------------------------
 int vtkSegmentationTest2(int vtkNotUsed(argc), char* vtkNotUsed(argv)[])
 {
   // Register converter rules
@@ -430,6 +492,11 @@ int vtkSegmentationTest2(int vtkNotUsed(argc), char* vtkNotUsed(argv)[])
   }
 
   if (!TestSharedLabelmapCollapse())
+  {
+    return EXIT_FAILURE;
+  }
+
+  if (!TestFillImage())
   {
     return EXIT_FAILURE;
   }

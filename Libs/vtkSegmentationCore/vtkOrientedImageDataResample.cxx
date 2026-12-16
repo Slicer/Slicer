@@ -26,6 +26,7 @@
 // VTK includes
 #include <vtkAppendPolyData.h>
 #include <vtkBoundingBox.h>
+#include <vtkDataArray.h>
 #include <vtkGeneralTransform.h>
 #include <vtkImageCast.h>
 #include <vtkImageConstantPad.h>
@@ -38,6 +39,7 @@
 #include <vtkPlaneSource.h>
 #include <vtkPointData.h>
 #include <vtkSmartPointer.h>
+#include <vtkSMPTools.h>
 #include <vtkTransform.h>
 #include <vtkTransformPolyDataFilter.h>
 #include <vtkVersionMacros.h>
@@ -1463,34 +1465,54 @@ void vtkOrientedImageDataResample::PrintImageInformation(vtkImageData* imageData
 template <typename T>
 void FillImageGeneric(vtkImageData* image, T fillValue, const int extent[6])
 {
-  if (image->GetScalarPointer() == nullptr)
+  T* values = static_cast<T*>(image->GetScalarPointer());
+  const int* imageExtent = image->GetExtent();
+  const int* region = extent ? extent : imageExtent;
+  if (!values || region[0] > region[1] || region[2] > region[3] || region[4] > region[5])
   {
-    // no image data is allocated, return with empty extent
-    return;
-  }
-  // Use the whole extent if extent is not specified
-  const int* wholeExt = extent ? extent : image->GetExtent();
-  if (wholeExt[0] > wholeExt[1] || wholeExt[2] > wholeExt[3] || wholeExt[4] > wholeExt[5])
-  {
-    // empty image
     return;
   }
 
-  // Pre-allocate a filled row so that we can just memcpy it into the image
-  unsigned int numberOfScalarsPerRow = image->GetNumberOfScalarComponents() * (wholeExt[1] - wholeExt[0] + 1);
-  std::vector<T> filledRow(numberOfScalarsPerRow, fillValue);
-  T* filledRowPtr = &(filledRow[0]);
-  unsigned int rowSizeInBytes = image->GetScalarSize() * numberOfScalarsPerRow;
-
-  // Loop through output pixels
-  for (int k = wholeExt[4]; k <= wholeExt[5]; k++)
+  // A full labelmap reset can touch hundreds of thousands of rows. Fill the
+  // contiguous buffer directly, without looking up a pointer for each row.
+  vtkDataArray* scalars = image->GetPointData()->GetScalars();
+  const vtkIdType components = scalars->GetNumberOfComponents();
+  const bool fullExtent = !extent || std::equal(extent, extent + 6, imageExtent);
+  if (fullExtent && scalars->HasStandardMemoryLayout())
   {
-    for (int j = wholeExt[2]; j <= wholeExt[3]; j++)
+    const vtkIdType points = image->GetNumberOfPoints();
+    if (scalars->GetNumberOfTuples() < points)
     {
-      T* imagePtr = static_cast<T*>(image->GetScalarPointer(wholeExt[0], j, k));
-      memcpy(imagePtr, filledRowPtr, rowSizeInBytes);
+      return;
+    }
+    const vtkIdType count = points * components;
+    // Only dispatch parallel work for images large enough for four 1 MiB chunks.
+    constexpr vtkIdType chunkSize = 1024 * 1024 / sizeof(T);
+    if (count >= 4 * chunkSize)
+    {
+      vtkSMPTools::For(0, count, chunkSize, [values, fillValue](vtkIdType first, vtkIdType last) { std::fill(values + first, values + last, fillValue); });
+    }
+    else
+    {
+      std::fill_n(values, count, fillValue);
     }
   }
+  else
+  {
+    const vtkIdType rowSize = components * (static_cast<vtkIdType>(region[1]) - region[0] + 1);
+    for (int k = region[4]; k <= region[5]; ++k)
+    {
+      for (int j = region[2]; j <= region[3]; ++j)
+      {
+        if (T* row = static_cast<T*>(image->GetScalarPointer(region[0], j, k)))
+        {
+          std::fill_n(row, rowSize, fillValue);
+        }
+      }
+    }
+  }
+  // Invalidate cached scalar ranges after writing through the raw pointer.
+  scalars->Modified();
   image->Modified();
 }
 
