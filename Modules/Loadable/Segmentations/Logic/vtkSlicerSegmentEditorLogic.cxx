@@ -682,13 +682,15 @@ bool vtkSlicerSegmentEditorLogic::ResetModifierLabelmapToDefault() const
     return false;
   }
 
-  std::string modifierLabelmapReferenceImageGeometryBaseline = vtkSegmentationConverter::SerializeImageGeometry(this->ModifierLabelmap);
-
   // Set reference geometry to labelmap (origin, spacing, directions, extents) and allocate scalars
-  vtkNew<vtkMatrix4x4> referenceGeometryMatrix;
-  int referenceExtent[6] = { 0, -1, 0, -1, 0, -1 };
-  vtkSegmentationConverter::DeserializeImageGeometry(referenceImageGeometry, referenceGeometryMatrix.GetPointer(), referenceExtent);
-  vtkSegmentationConverter::DeserializeImageGeometry(referenceImageGeometry, this->ModifierLabelmap, true, BINARY_LABELMAP_SCALAR_TYPE, 1);
+  if (!vtkSegmentationConverter::DeserializeImageGeometry(referenceImageGeometry, this->ModifierLabelmap, true, BINARY_LABELMAP_SCALAR_TYPE, 1))
+  {
+    if (this->IsVerbose)
+    {
+      vtkErrorMacro("" << __func__ << ": Cannot deserialize default modifierLabelmap geometry");
+    }
+    return false;
+  }
 
   vtkOrientedImageDataResample::FillImage(this->ModifierLabelmap, BINARY_LABELMAP_VOXEL_EMPTY);
 
