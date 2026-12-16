@@ -139,3 +139,71 @@ class SegmentationLogicTest(ScriptedLoadableModuleTest):
         # Assert the modifications have been taken into account
         segmentArray = slicer.util.arrayFromSegmentInternalBinaryLabelmap(self.logic.GetSegmentationNode(), segmentId)
         np.testing.assert_array_equal(segmentArray, expArray)
+
+    def test_modify_segment_by_labelmap_sub_extent_and_fallbacks(self):
+        node = self.logic.GetSegmentationNode()
+        image = self.logic.GetModifierLabelmap()
+        shape = tuple(reversed(image.GetDimensions()))
+        assert min(shape) >= 4
+        brush = vtk.util.numpy_support.vtk_to_numpy(image.GetPointData().GetScalars()).reshape(shape)
+        x, xmax, y, ymax, z, zmax = image.GetExtent()
+        region = [x + 1, x + 2, y + 1, y + 2, z + 1, z + 2]
+        modes = vtkSlicerSegmentEditorLogic
+
+        def apply(segmentId, mode, extent):
+            image.Modified()
+            self.logic.ModifySegmentByLabelmap(node, segmentId, image, mode, extent, True, False)
+
+        def check(segmentId, expected):
+            actual = slicer.util.arrayFromSegmentBinaryLabelmap(node, segmentId, self.tinyVolumeNode)
+            np.testing.assert_array_equal(actual, expected)
+
+        def addSegment(first, second):
+            segmentId = self.logic.AddEmptySegment()
+            brush.fill(0)
+            brush[first] = brush[second] = 1
+            apply(segmentId, modes.ModificationModeAdd, image.GetExtent())
+            return segmentId, brush.copy()
+
+        # Two segments on a shared layer, with a third overlapping the first.
+        visible, visibleMask = addSegment((0, 0, 0), (1, 1, 1))
+        hidden, hiddenMask = addSegment((-1, -1, -1), (1, 1, 2))
+        self.segmentEditorNode.SetOverwriteMode(slicer.vtkMRMLSegmentEditorNode.OverwriteNone)
+        target, targetMask = addSegment((0, 0, 0), (1, 1, 1))
+        segmentation = node.GetSegmentation()
+        name = slicer.vtkSegmentationConverter.GetSegmentationBinaryLabelmapRepresentationName()
+        shared = segmentation.GetSegment(visible).GetRepresentation(name)
+        assert segmentation.GetSegment(hidden).GetRepresentation(name) == shared
+        assert segmentation.GetSegment(target).GetRepresentation(name) != shared
+
+        # All voxels are marked, but only the requested region should change.
+        brush.fill(1)
+        apply(target, modes.ModificationModeRemove, region)
+        targetMask[1, 1, 1] = 0
+        check(target, targetMask)
+
+        node.CreateDefaultDisplayNodes()
+        node.GetDisplayNode().SetSegmentVisibility(hidden, False)
+        self.segmentEditorNode.SetOverwriteMode(slicer.vtkMRMLSegmentEditorNode.OverwriteVisibleSegments)
+        apply(target, modes.ModificationModeAdd, region)
+        targetMask[1:3, 1:3, 1:3] = 1
+        visibleMask[1, 1, 1] = 0
+        check(target, targetMask)
+        check(visible, visibleMask)
+        check(hidden, hiddenMask)
+
+        apply(target, modes.ModificationModeRemoveAll, region)
+        targetMask[1:3, 1:3, 1:3] = 0
+        hiddenMask[1, 1, 2] = 0
+        check(target, targetMask)
+        check(visible, visibleMask)
+        check(hidden, hiddenMask)
+
+        # Both an extent enclosing the whole image and an invalid extent use the full input.
+        apply(target, modes.ModificationModeRemove, [x - 1, xmax + 1, y, ymax, z, zmax])
+        check(target, np.zeros_like(targetMask))
+        check(visible, visibleMask)
+        check(hidden, hiddenMask)
+        apply(target, modes.ModificationModeRemoveAll, [0, -1, 0, -1, 0, -1])
+        for segmentId in (target, visible, hidden):
+            check(segmentId, np.zeros_like(targetMask))
