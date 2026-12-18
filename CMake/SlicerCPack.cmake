@@ -49,7 +49,12 @@ if(NOT Slicer_USE_SYSTEM_QT)
     audio
     imageformats
     printsupport
-    sqldrivers
+    # Only the SQLite driver is packaged, which is the only one that Slicer uses
+    # (CTK DICOM database). The other drivers of Qt binary distributions depend on
+    # libraries that are not part of Qt (for example PostgreSQL client library),
+    # so they could not be loaded on other computers and on macOS they could not
+    # be embedded in the bundle.
+    sqldrivers:qsqlite
     )
     if(Slicer_REQUIRED_QT_VERSION VERSION_GREATER_EQUAL "6")
       list(APPEND SlicerBlockInstallQtPlugins_subdirectories
