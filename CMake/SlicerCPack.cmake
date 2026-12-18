@@ -49,8 +49,20 @@ if(NOT Slicer_USE_SYSTEM_QT)
     audio
     imageformats
     printsupport
-    sqldrivers
     )
+    if(APPLE)
+      # Only the SQLite driver is used (by the CTK DICOM database). The other drivers
+      # of the Qt binary distribution link against libraries that are not part of it
+      # (for example PostgreSQL from /Applications/Postgres.app), so they could not be
+      # embedded in the bundle and could not be loaded on other computers.
+      list(APPEND SlicerBlockInstallQtPlugins_subdirectories
+        sqldrivers:qsqlite
+        )
+    else()
+      list(APPEND SlicerBlockInstallQtPlugins_subdirectories
+        sqldrivers
+        )
+    endif()
     if(Slicer_REQUIRED_QT_VERSION VERSION_GREATER_EQUAL "6")
       list(APPEND SlicerBlockInstallQtPlugins_subdirectories
         tls
