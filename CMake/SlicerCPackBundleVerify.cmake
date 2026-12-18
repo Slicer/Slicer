@@ -359,6 +359,17 @@ foreach(_f IN LISTS _maybe_exes)
   endif()
 endforeach()
 
+# Verify the real files instead of symbolic links to them (such as
+# QtCore.framework/QtCore -> Versions/Current/QtCore): dyld expands @loader_path
+# to the directory of the real file, so expanding it to the directory of a link
+# would report valid dependencies as missing.
+set(_real_macho_files "")
+foreach(_f IN LISTS macho_files)
+  get_filename_component(_f "${_f}" REALPATH)
+  list(APPEND _real_macho_files "${_f}")
+endforeach()
+set(macho_files ${_real_macho_files})
+
 if(macho_files)
   list(REMOVE_DUPLICATES macho_files)
 endif()
