@@ -19,6 +19,7 @@
 #include <vtkNew.h>
 #include <vtkObjectFactory.h>
 #include <vtkUnsignedLongArray.h>
+#include <vtkWeakReference.h>
 
 // MRML includes
 #include "vtkEventBroker.h"
@@ -71,6 +72,15 @@ void vtkObserverManager::PrintSelf(ostream& os, vtkIndent indent)
     vtkUnsignedLongArray* objTags = iter->second;
     os << indent << "Observer tags:             " << objTags << "\n";
   }
+}
+
+//----------------------------------------------------------------------------
+vtkObject* vtkObserverManager::GetLiveObject(vtkWeakReference* reference)
+{
+  // VTK clears weak pointers after DeleteEvent. Creating a Python wrapper at
+  // reference count zero would register the object again during finalization.
+  vtkObject* object = reference ? reference->Get() : nullptr;
+  return object && object->GetReferenceCount() > 0 ? object : nullptr;
 }
 
 //----------------------------------------------------------------------------
