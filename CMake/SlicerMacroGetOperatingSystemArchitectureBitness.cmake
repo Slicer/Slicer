@@ -58,7 +58,16 @@ macro(SlicerMacroGetOperatingSystemArchitectureBitness)
       if(CMAKE_GENERATOR_PLATFORM MATCHES "^ARM64$")
         set(${MY_VAR_PREFIX}_ARCHITECTURE "arm64")
       endif()
-    elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$")
+    # For other generators (e.g. Ninja), the architecture that the compiler
+    # targets is preferred over CMAKE_SYSTEM_PROCESSOR for the same reason:
+    # the same host can build for both amd64 and arm64.
+    elseif(NOT "${CMAKE_CXX_COMPILER_ARCHITECTURE_ID}" STREQUAL "")
+      if(CMAKE_CXX_COMPILER_ARCHITECTURE_ID MATCHES "^ARM64$")
+        set(${MY_VAR_PREFIX}_ARCHITECTURE "arm64")
+      endif()
+    # On Windows, CMAKE_SYSTEM_PROCESSOR is set from the PROCESSOR_ARCHITECTURE
+    # environment variable, which is in upper case ("ARM64").
+    elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(ARM64|arm64|aarch64)$")
       set(${MY_VAR_PREFIX}_ARCHITECTURE "arm64")
     endif()
 
