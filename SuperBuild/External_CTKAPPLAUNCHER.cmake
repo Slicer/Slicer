@@ -24,18 +24,33 @@ if(Slicer_USE_CTKAPPLAUNCHER)
   if(NOT DEFINED CTKAppLauncher_DIR)
 
     SlicerMacroGetOperatingSystemArchitectureBitness(VAR_PREFIX CTKAPPLAUNCHER)
-    set(launcher_version "0.1.34")
-    if("${CTKAPPLAUNCHER_OS}" STREQUAL "win")
-      # CTKAppLauncher is only released as an i386 Windows binary, so use it unconditionally.
-      set(CTKAPPLAUNCHER_ARCHITECTURE "i386")
-      set(sha256 "8b91093a18476749b5687dc433909d61916a9983e832be3fb0a43d494b208924")
-    elseif("${CTKAPPLAUNCHER_OS}" STREQUAL "linux")
-      set(sha256 "e39f82151be485e2e097a254077c4f3b7c962765c0e1564cbc09360355f87b76")
-    elseif("${CTKAPPLAUNCHER_OS}" STREQUAL "macosx")
-      # CTKAppLauncher is only released as an amd64 macOS binary (it runs fine
-      # on arm64 Macs through Rosetta 2), so use it unconditionally.
-      set(CTKAPPLAUNCHER_ARCHITECTURE "amd64")
-      set(sha256 "9d2f08fd68071562b17a2bfc18b6510a2a19596c593bf19deda1a9f1d3038ad0")
+    if(Slicer_REQUIRED_QT_VERSION VERSION_GREATER_EQUAL "6")
+      # Launcher built against static Qt 6. It is released for amd64 and arm64 on all
+      # platforms.
+      set(launcher_version "0.1.35")
+      set(sha256_win-amd64 "6a1f0b6a2ddfe515061e43471c01e3d1373d3e764a64688c9307d81d214a241b")
+      set(sha256_win-arm64 "c5c16f6efd26a00b061aca6a2c1798f30bde1d102a68b8bb4e928f62c0f87acf")
+      set(sha256_linux-amd64 "0b97f807fa7d5eb29354d1903cf1e24493e77e01db2ff3e739ec43d3059fe41b")
+      set(sha256_linux-arm64 "1b0fbe7705a08dbb2f2985e865bbdc7a54e22a6e2fd6525e5e422e1bd43bf106")
+      set(sha256_macosx-amd64 "529f9dacb1161c470004c76e538f1d1fcd498450fbf52a21df16ecf775f9bb11")
+      set(sha256_macosx-arm64 "d03531e65d978588817fc45553d053f3019b4cc9b3900612a99ec44ebcbc9f85")
+    else()
+      # Launcher built against static Qt 5. It is only released as an i386 binary for
+      # Windows and as amd64 binaries for Linux and macOS, so use these on Windows and
+      # macOS regardless of the target architecture.
+      set(launcher_version "0.1.34")
+      if("${CTKAPPLAUNCHER_OS}" STREQUAL "win")
+        set(CTKAPPLAUNCHER_ARCHITECTURE "i386")
+      elseif("${CTKAPPLAUNCHER_OS}" STREQUAL "macosx")
+        set(CTKAPPLAUNCHER_ARCHITECTURE "amd64")
+      endif()
+      set(sha256_win-i386 "8b91093a18476749b5687dc433909d61916a9983e832be3fb0a43d494b208924")
+      set(sha256_linux-amd64 "e39f82151be485e2e097a254077c4f3b7c962765c0e1564cbc09360355f87b76")
+      set(sha256_macosx-amd64 "9d2f08fd68071562b17a2bfc18b6510a2a19596c593bf19deda1a9f1d3038ad0")
+    endif()
+    set(sha256 "${sha256_${CTKAPPLAUNCHER_OS}-${CTKAPPLAUNCHER_ARCHITECTURE}}")
+    if(NOT sha256)
+      message(FATAL_ERROR "CTKAppLauncher ${launcher_version} is not available for ${CTKAPPLAUNCHER_OS}-${CTKAPPLAUNCHER_ARCHITECTURE}")
     endif()
 
     set(EP_BINARY_DIR ${CMAKE_BINARY_DIR}/${proj})
@@ -53,6 +68,20 @@ if(Slicer_USE_CTKAPPLAUNCHER)
       INSTALL_COMMAND ""
       DEPENDS
         ${${proj}_DEPENDENCIES}
+      )
+
+    # The extracted files keep the time stamps of the archive (see DOWNLOAD_EXTRACT_TIMESTAMP
+    # in ExternalProjectDependency.cmake). Update the time stamps of the launcher executables
+    # so that they are newer than the launchers configured from a previous version, which are
+    # copied again only if the executable they are copied from is newer.
+    set(_launcher_executables ${EP_BINARY_DIR}/bin/CTKAppLauncher${CMAKE_EXECUTABLE_SUFFIX})
+    if(WIN32)
+      list(APPEND _launcher_executables ${EP_BINARY_DIR}/bin/CTKAppLauncherW${CMAKE_EXECUTABLE_SUFFIX})
+    endif()
+    ExternalProject_Add_Step(${proj} touch_launcher_executables
+      COMMAND ${CMAKE_COMMAND} -E touch ${_launcher_executables}
+      DEPENDEES download
+      DEPENDERS configure
       )
 
     ExternalProject_GenerateProjectDescription_Step(${proj}
