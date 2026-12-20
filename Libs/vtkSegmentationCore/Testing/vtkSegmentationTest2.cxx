@@ -19,6 +19,7 @@
 ==============================================================================*/
 
 // VTK includes
+#include <vtkCallbackCommand.h>
 #include <vtkNew.h>
 #include <vtkVersion.h>
 #include <vtkPointData.h>
@@ -33,7 +34,9 @@
 // SegmentationCore includes
 #include "vtkSegmentation.h"
 #include "vtkSegment.h"
+#include "vtkSegmentationConversionPath.h"
 #include "vtkSegmentationConverter.h"
+#include "vtkSegmentationConverterRule.h"
 #include "vtkOrientedImageData.h"
 #include "vtkOrientedImageDataResample.h"
 #include "vtkSegmentationConverterFactory.h"
@@ -418,6 +421,95 @@ bool TestLabelmapValidation()
 }
 
 //----------------------------------------------------------------------------
+void IncrementErrorCounter(vtkObject* vtkNotUsed(caller), unsigned long vtkNotUsed(eventId), void* clientData, void* vtkNotUsed(callData))
+{
+  int* numberOfErrors = static_cast<int*>(clientData);
+  ++(*numberOfErrors);
+}
+
+//----------------------------------------------------------------------------
+bool TestEmptyLabelmapToClosedSurfaceConversion()
+{
+  // Closed surface of a segment must become empty when the segment is cleared
+  // (the labelmap of a cleared segment has no voxels and therefore no scalar type).
+
+  vtkNew<vtkOrientedImageData> labelmap;
+  int extent[6] = { 0, 9, 0, 9, 0, 9 };
+  CreateCubeLabelmap(labelmap, extent);
+
+  vtkNew<vtkSegment> segment;
+  segment->SetName("Segment");
+  segment->AddRepresentation(vtkSegmentationConverter::GetSegmentationBinaryLabelmapRepresentationName(), labelmap);
+
+  vtkNew<vtkSegmentation> segmentation;
+  segmentation->SetSourceRepresentationName(vtkSegmentationConverter::GetSegmentationBinaryLabelmapRepresentationName());
+  segmentation->AddSegment(segment);
+  std::string segmentId = segmentation->GetSegmentIdBySegment(segment);
+
+  if (!segmentation->CreateRepresentation(vtkSegmentationConverter::GetSegmentationClosedSurfaceRepresentationName()))
+  {
+    std::cerr << __LINE__ << ": Failed to create closed surface representation" << std::endl;
+    return false;
+  }
+  vtkPolyData* closedSurface = vtkPolyData::SafeDownCast(segment->GetRepresentation(vtkSegmentationConverter::GetSegmentationClosedSurfaceRepresentationName()));
+  if (!closedSurface || closedSurface->GetNumberOfPoints() == 0)
+  {
+    std::cerr << __LINE__ << ": Closed surface of a non-empty segment is empty" << std::endl;
+    return false;
+  }
+
+  // Count the errors that the conversion rules of the segmentation log
+  vtkNew<vtkSegmentationConversionPaths> paths;
+  segmentation->GetPossibleConversions(vtkSegmentationConverter::GetSegmentationClosedSurfaceRepresentationName(), paths);
+  vtkSegmentationConversionPath* cheapestPath = vtkSegmentationConverter::GetCheapestPath(paths);
+  if (!cheapestPath)
+  {
+    std::cerr << __LINE__ << ": Failed to find conversion path to closed surface representation" << std::endl;
+    return false;
+  }
+  int numberOfErrors = 0;
+  vtkNew<vtkCallbackCommand> errorObserver;
+  errorObserver->SetCallback(IncrementErrorCounter);
+  errorObserver->SetClientData(&numberOfErrors);
+  for (int ruleIndex = 0; ruleIndex < cheapestPath->GetNumberOfRules(); ++ruleIndex)
+  {
+    cheapestPath->GetRule(ruleIndex)->AddObserver(vtkCommand::ErrorEvent, errorObserver);
+  }
+
+  // Clear the segment and update the closed surface representation
+  segmentation->ClearSegment(segmentId);
+  bool converted = segmentation->CreateRepresentation(vtkSegmentationConverter::GetSegmentationClosedSurfaceRepresentationName(), true);
+
+  for (int ruleIndex = 0; ruleIndex < cheapestPath->GetNumberOfRules(); ++ruleIndex)
+  {
+    cheapestPath->GetRule(ruleIndex)->RemoveObserver(errorObserver);
+  }
+  if (numberOfErrors != 0)
+  {
+    std::cerr << __LINE__ << ": " << numberOfErrors << " errors were logged during closed surface conversion of a cleared segment" << std::endl;
+    return false;
+  }
+  if (!converted)
+  {
+    std::cerr << __LINE__ << ": Failed to update closed surface representation of a cleared segment" << std::endl;
+    return false;
+  }
+  closedSurface = vtkPolyData::SafeDownCast(segment->GetRepresentation(vtkSegmentationConverter::GetSegmentationClosedSurfaceRepresentationName()));
+  if (!closedSurface)
+  {
+    std::cerr << __LINE__ << ": Closed surface representation of a cleared segment is missing" << std::endl;
+    return false;
+  }
+  if (closedSurface->GetNumberOfPoints() != 0)
+  {
+    std::cerr << __LINE__ << ": Closed surface of a cleared segment has " << closedSurface->GetNumberOfPoints() << " points, should be empty" << std::endl;
+    return false;
+  }
+
+  return true;
+}
+
+//----------------------------------------------------------------------------
 int vtkSegmentationTest2(int vtkNotUsed(argc), char* vtkNotUsed(argv)[])
 {
   // Register converter rules
@@ -450,6 +542,11 @@ int vtkSegmentationTest2(int vtkNotUsed(argc), char* vtkNotUsed(argv)[])
   }
 
   if (!TestLabelmapValidation())
+  {
+    return EXIT_FAILURE;
+  }
+
+  if (!TestEmptyLabelmapToClosedSurfaceConversion())
   {
     return EXIT_FAILURE;
   }
