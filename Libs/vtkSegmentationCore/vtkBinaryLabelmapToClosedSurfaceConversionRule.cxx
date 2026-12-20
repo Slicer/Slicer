@@ -169,6 +169,17 @@ bool vtkBinaryLabelmapToClosedSurfaceConversionRule::Convert(vtkSegment* segment
     return false;
   }
 
+  // An empty labelmap (for example, of a segment that has been cleared) has no voxels, therefore
+  // it has no valid scalar type either. The closed surface of an empty labelmap is an empty surface.
+  int* labelmapExtent = orientedBinaryLabelmap->GetExtent();
+  if (labelmapExtent[0] > labelmapExtent[1]    //
+      || labelmapExtent[2] > labelmapExtent[3] //
+      || labelmapExtent[4] > labelmapExtent[5])
+  {
+    closedSurfacePolyData->Initialize();
+    return true;
+  }
+
   if (vtkOrientedImageDataResample::IsImageScalarTypeValid(orientedBinaryLabelmap) != vtkOrientedImageDataResample::TYPE_OK)
   {
     vtkErrorMacro("Convert: Source representation scalar type is not a valid integer type");

@@ -35,6 +35,7 @@ class SegmentationsModuleTest1(unittest.TestCase):
         self.TestSection_ImportExportSegment2()
         self.TestSection_SubjectHierarchy()
         self.TestSection_SegmentGeometryLogic()
+        self.TestSection_ClearSegment()
 
         logging.info("Test finished")
 
@@ -622,3 +623,34 @@ class SegmentationsModuleTest1(unittest.TestCase):
         expectedSpacing = [0.5, 0.5, 0.5]
         for i in range(3):
             np.testing.assert_almost_equal(actualSpacing[i], expectedSpacing[i], decimal=3, err_msg=f"Spacing mismatch on axis {i} after resampling")
+
+    # ------------------------------------------------------------------------------
+    def TestSection_ClearSegment(self):
+        # Test that all representations of a segment become empty when the segment is cleared
+        logging.info("Test section: Clear segment")
+
+        import numpy as np
+
+        # Create segmentation node with binary labelmap source representation that contains a cube-shaped segment
+        segmentArray = np.zeros([20, 20, 20], dtype=np.uint8)
+        segmentArray[5:15, 5:15, 5:15] = 1
+        volumeNode = slicer.util.addVolumeFromArray(segmentArray)
+        segmentationNode = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLSegmentationNode")
+        segmentationNode.SetReferenceImageGeometryParameterFromVolumeNode(volumeNode)
+        segmentId = segmentationNode.GetSegmentation().AddEmptySegment()
+        slicer.util.updateSegmentBinaryLabelmapFromArray(segmentArray, segmentationNode, segmentId, volumeNode)
+        segment = segmentationNode.GetSegmentation().GetSegment(segmentId)
+
+        self.assertTrue(segmentationNode.CreateClosedSurfaceRepresentation())
+        self.assertEqual(slicer.util.arrayFromSegmentBinaryLabelmap(segmentationNode, segmentId, volumeNode).sum(), 1000)
+        self.assertGreater(segment.GetRepresentation(self.closedSurfaceReprName).GetNumberOfPoints(), 0)
+
+        self.assertTrue(slicer.vtkSlicerSegmentationsModuleLogic.ClearSegment(segmentationNode, segmentId))
+
+        self.assertEqual(slicer.util.arrayFromSegmentBinaryLabelmap(segmentationNode, segmentId, volumeNode).sum(), 0)
+        closedSurface = segment.GetRepresentation(self.closedSurfaceReprName)
+        self.assertIsNotNone(closedSurface)
+        self.assertEqual(closedSurface.GetNumberOfPoints(), 0)
+
+        slicer.mrmlScene.RemoveNode(segmentationNode)
+        slicer.mrmlScene.RemoveNode(volumeNode)
