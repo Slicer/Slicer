@@ -9,7 +9,7 @@
 #   ARCH selects the macOS architecture to build for: arm64 (default) or
 #   x86_64.
 #   MACOS_DEPLOYMENT_TARGET is the minimum macOS version to target (default:
-#   14.0). Used for both the OpenSSL build and the Qt CMake configuration.
+#   15.0). Used for both the OpenSSL build and the Qt CMake configuration.
 #   For Qt 6.12 or newer, QTWEBENGINE_VERSION selects the separately released
 #   Qt WebEngine source version (default: 6.140.0). Check its release notes for
 #   compatibility with the chosen Qt version.
@@ -36,11 +36,11 @@ usage() {
   echo ""
   echo "  QT_VERSION                Qt version to build from source (default: 6.12.1, must be 6.8 or newer)"
   echo "  ARCH                      macOS architecture to build for: arm64 (default) or x86_64"
-  echo "  MACOS_DEPLOYMENT_TARGET   Minimum macOS version to target (default: 14.0)"
+  echo "  MACOS_DEPLOYMENT_TARGET   Minimum macOS version to target (default: 15.0)"
   echo "  QTWEBENGINE_VERSION       Separate WebEngine version for Qt 6.12+ (environment variable; default: 6.140.0)"
   echo ""
   echo "Example:"
-  echo "  $(basename "$0") 6.12.1 arm64 14.0"
+  echo "  $(basename "$0") 6.12.1 arm64 15.0"
 }
 
 if [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
@@ -76,7 +76,7 @@ fi
 # Minimum macOS version to target. Used for both the OpenSSL build and the
 # Qt CMake configuration so the resulting libraries/binaries agree and the
 # linker doesn't warn about mismatched deployment targets.
-MACOS_DEPLOYMENT_TARGET="${3:-14.0}"
+MACOS_DEPLOYMENT_TARGET="${3:-15.0}"
 
 echo "Building Qt ${QT_VERSION} for ${ARCH} (macOS ${MACOS_DEPLOYMENT_TARGET}+)"
 if [ "${SEPARATE_WEBENGINE}" = true ]; then

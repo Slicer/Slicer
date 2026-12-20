@@ -344,7 +344,9 @@ class WheelTest(unittest.TestCase):
                                               linux, "3.12.10"))
         self.assertIsNotNone(validator.wheel_rank(self.file("foo-1.0-cp312-cp312-macosx_11_0_universal2.whl"),
                                                  mac, "3.12.10"))
-        self.assertIsNone(validator.wheel_rank(self.file("foo-1.0-cp312-cp312-macosx_15_0_arm64.whl"),
+        self.assertIsNotNone(validator.wheel_rank(self.file("foo-1.0-cp312-cp312-macosx_15_0_arm64.whl"),
+                                                 mac, "3.12.10"))
+        self.assertIsNone(validator.wheel_rank(self.file("foo-1.0-cp312-cp312-macosx_26_0_arm64.whl"),
                                               mac, "3.12.10"))
 
 

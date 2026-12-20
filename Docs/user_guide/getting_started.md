@@ -11,7 +11,7 @@ Slicer can also run on virtual machines and docker containers. For example, [3D 
 ### Operating system versions
 
 - Windows: Windows 11 with all recommended updates installed. Microsoft does not support Windows 10 (or older versions) anymore and Slicer is not tested on these legacy operating system versions, but may still work.
-- macOS: macOS Sonoma (14) or later (both Intel and ARM based systems). Latest public release is recommended.
+- macOS: macOS Sequoia (15) or later (both Intel and ARM based systems). Latest public release is recommended.
 - Linux: Ubuntu 22.04 or later<br>Debian 11 or later<br>Fedora 35 or later<br>AlmaLinux 8 or later. Latest LTS (Long-term-support) version is recommended.
 
 ### Recommended hardware configuration

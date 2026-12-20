@@ -78,8 +78,8 @@ def linux_platforms(arch: str) -> tuple[str, ...]:
 
 TARGETS = (
     Target("windows-x64", "Windows", "AMD64", ("win_amd64",)),
-    Target("macos-x64", "Darwin", "x86_64", tuple(mac_platforms((14, 0), "x86_64"))),
-    Target("macos-arm64", "Darwin", "arm64", tuple(mac_platforms((14, 0), "arm64"))),
+    Target("macos-x64", "Darwin", "x86_64", tuple(mac_platforms((15, 0), "x86_64"))),
+    Target("macos-arm64", "Darwin", "arm64", tuple(mac_platforms((15, 0), "arm64"))),
     Target("linux-x64", "Linux", "x86_64", linux_platforms("x86_64")),
     Target("linux-arm64", "Linux", "aarch64", linux_platforms("aarch64"), False),
     Target("windows-arm64", "Windows", "ARM64", ("win_arm64",), False),
@@ -544,7 +544,7 @@ def normalize(root: Path, index: Index) -> None:
 
 
 def markdown(report: dict) -> str:
-    lines = ["# Python dependency validation", "", f"CPython {report['python']}; macOS 14; Linux glibc 2.28.", ""]
+    lines = ["# Python dependency validation", "", f"CPython {report['python']}; macOS 15; Linux glibc 2.28.", ""]
     for section in ("errors", "warnings", "hashes"):
         lines.extend([f"## {section.title()}", ""])
         lines.extend(f"- {message}" for message in report[section])
