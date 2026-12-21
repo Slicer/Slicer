@@ -56,6 +56,8 @@ Customized editions of Slicer can be generated without changing Slicer source co
 - `Slicer_QTSCRIPTEDMODULES_DISABLED`: Built-in scripted loadable modules that will be removed from the application. List contains module names, separated by semicolon character.
 - `Slicer_USE_PYTHONQT_WITH_OPENSSL`: enable/disable building the application with SSL support (ON/OFF)
 - `Slicer_USE_DCMTK_WITH_OPENSSL`: enable/disable building DCMTK with SSL support (ON/OFF)
+- `Slicer_USE_PREBUILT_OpenSSL`: download pre-built OpenSSL libraries instead of building OpenSSL from source (ON/OFF). Pre-built libraries are only available for Windows, where this option is enabled by default. Building OpenSSL from source on Windows requires a native Windows Perl and, for x64, the NASM assembler, which are downloaded automatically unless `OpenSSL_PERL_EXECUTABLE` and `OpenSSL_NASM_EXECUTABLE` are set. On ARM64, OpenSSL is built with assembly code only if `clang-cl` is found (from the "C++ Clang Compiler for Windows" component of Visual Studio, or set `OpenSSL_CLANG_CL_EXECUTABLE`).
+- `Slicer_OpenSSL_MAJOR_VERSION`: major version of OpenSSL to build or download: `3` (OpenSSL 3.5, used by default) or `1` (OpenSSL 1.1.1, used by default when building with Qt 5, because official Qt 5 binaries are built against OpenSSL 1.1.1). OpenSSL 1.1.1 can only be downloaded pre-built on Windows, for x64.
 - `Slicer_USE_SimpleITK`: enable/disable SimpleITK support (ON/OFF)
 - `Slicer_BUILD_SimpleFilters`: enable/disable building SimpleFilters. Requires SimpleITK. (ON/OFF)
 - `Slicer_EXTENSION_SOURCE_DIRS`: Defines additional extensions that will be included in the application package as built-in modules. Full paths of extension source directories has to be specified, separated by semicolons.

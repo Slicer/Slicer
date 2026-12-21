@@ -118,8 +118,8 @@ After installation, verify: `cmake --version` should report `3.31.6`.
 :::
 
 :::{note}
-On Debian 12 Bookworm (Stable), the included OpenSSL version (3.0.x) requires passing
-`-DSlicer_USE_SYSTEM_OpenSSL=ON` to the cmake configuration command (see the
+When building with Qt 5 on Debian 12 Bookworm (Stable), the included OpenSSL version (3.0.x) requires passing
+`-DSlicer_USE_SYSTEM_OpenSSL=ON` or `-DSlicer_OpenSSL_MAJOR_VERSION=3` to the cmake configuration command (see the
 [Configure section](#configure-and-generate-the-slicer-build-project-files) below).
 :::
 
@@ -486,16 +486,20 @@ cmake \
 :::::
 
 :::{warning}
-On Debian 12 Bookworm (Stable), the included OpenSSL version (3.0.x) is not compatible with the OpenSSL versions (1.0 - 1.1) used in Slicer, and attempting to run Slicer will emit the following warning, indicating that SSL support is disabled:
+When building with Qt 5 on Debian 12 Bookworm (Stable), the system Qt 5 libraries are built against OpenSSL 3, which is not compatible with OpenSSL 1.1 that Slicer uses by default for Qt 5 builds, and attempting to run Slicer will emit the following warning, indicating that SSL support is disabled:
 ```
 qt.network.ssl: Incompatible version of OpenSSL (built with OpenSSL >= 3.x, runtime version is < 3.x)
 [SSL] SSL support disabled - Failed to load SSL library !
 [SSL] Failed to load Slicer.crt
 QSslSocket::connectToHostEncrypted: TLS initialization failed
 ```
-To enable SSL, one can use the system OpenSSL as follows:
+To enable SSL, use the system OpenSSL or let Slicer build OpenSSL 3:
 ```console
 cmake -DSlicer_USE_SYSTEM_OpenSSL=ON ../Slicer
+```
+or
+```console
+cmake -DSlicer_OpenSSL_MAJOR_VERSION=3 ../Slicer
 ```
 :::
 
