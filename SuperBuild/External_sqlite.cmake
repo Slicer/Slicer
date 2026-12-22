@@ -28,7 +28,7 @@ if(NOT DEFINED ${proj}_DIR AND NOT Slicer_USE_SYSTEM_${proj})
 
   ExternalProject_SetIfNotDefined(
     Slicer_${proj}_GIT_TAG
-    "3.51.2"
+    "978c2732d95d1de46fb6128b166cb2f41e1e66e2" # 3.55.0
     QUIET
     )
 
