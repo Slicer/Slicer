@@ -163,10 +163,24 @@ if(NOT DEFINED OPENSSL_LIBRARIES
     LABELS "LIBRARY_PATHS_LAUNCHER_BUILD"
     )
 
-  ExternalProject_Message(${proj} "OpenSSL ${_openssl_version}")
+  set(OPENSSL_VERSION "${_openssl_version}")
+
   ExternalProject_Message(${proj} "OPENSSL_LIBRARY_DIR:${OPENSSL_LIBRARY_DIR}")
   ExternalProject_Message(${proj} "OPENSSL_EXPORT_LIBRARY_DIR:${OPENSSL_EXPORT_LIBRARY_DIR}")
 else()
+  # OPENSSL_VERSION is set by find_package for system OpenSSL. For externally
+  # provided OpenSSL libraries, get it from the header unless already set.
+  if(NOT OPENSSL_VERSION AND EXISTS "${OPENSSL_INCLUDE_DIR}/openssl/opensslv.h")
+    file(STRINGS "${OPENSSL_INCLUDE_DIR}/openssl/opensslv.h" _openssl_version_lines
+      REGEX "^#[ \t]*define[ \t]+OPENSSL_VERSION_(STR|TEXT)[ \t]+\"")
+    # OpenSSL >= 3.0 defines OPENSSL_VERSION_STR (e.g. "3.5.10"), older versions
+    # only define OPENSSL_VERSION_TEXT (e.g. "OpenSSL 1.1.1w  11 Sep 2023").
+    if(_openssl_version_lines MATCHES "OPENSSL_VERSION_STR[ \t]+\"([^\"]+)\"")
+      set(OPENSSL_VERSION "${CMAKE_MATCH_1}")
+    elseif(_openssl_version_lines MATCHES "OPENSSL_VERSION_TEXT[ \t]+\"OpenSSL ([0-9][0-9a-z.]*)")
+      set(OPENSSL_VERSION "${CMAKE_MATCH_1}")
+    endif()
+  endif()
   ExternalProject_Add_Empty(${proj} DEPENDS ${${proj}_DEPENDENCIES})
 endif()
 
@@ -218,5 +232,6 @@ elseif(WIN32)
     )
 endif()
 
+ExternalProject_Message(${proj} "OPENSSL_VERSION:${OPENSSL_VERSION}")
 ExternalProject_Message(${proj} "OPENSSL_INCLUDE_DIR:${OPENSSL_INCLUDE_DIR}")
 ExternalProject_Message(${proj} "OPENSSL_LIBRARIES:${OPENSSL_LIBRARIES}")
