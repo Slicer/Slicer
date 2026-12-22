@@ -280,7 +280,7 @@ set(BRAINSTools_slicer_options
 
 Slicer_Remote_Add(BRAINSTools
   GIT_REPOSITORY ${EP_GIT_PROTOCOL}://github.com/BRAINSia/BRAINSTools.git
-  GIT_TAG "506631a013ca99bc4ab91a8b80229038ba5e28fb" # 2026-11-08
+  GIT_TAG "d65f65e668554dc63d7193046d4339d90f6aeaca" # 2026-12-21
   LICENSE_FILES "https://www.apache.org/licenses/LICENSE-2.0.txt"
   OPTION_NAME Slicer_BUILD_BRAINSTOOLS
   OPTION_DEPENDS "Slicer_BUILD_CLI"
