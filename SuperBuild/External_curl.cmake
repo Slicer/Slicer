@@ -51,6 +51,19 @@ if((NOT DEFINED CURL_INCLUDE_DIR
     endif()
   endif()
 
+  set(_curl_git_tag "curl-8_24_0")  # this tag is safe to use because it is a GitHub immutable tag
+  if(CURL_ENABLE_SSL AND NOT DEFINED Slicer_curl_GIT_TAG
+      AND NOT DEFINED ENV{Slicer_curl_GIT_TAG})
+    # OPENSSL_VERSION is set by External_OpenSSL.cmake
+    if(NOT OPENSSL_VERSION)
+      message(FATAL_ERROR "Cannot determine the OpenSSL version for curl. Set OPENSSL_VERSION for externally provided OpenSSL libraries.")
+    endif()
+    # curl >= 8.18 requires OpenSSL >= 3.0.
+    if(OPENSSL_VERSION VERSION_LESS "3.0")
+      set(_curl_git_tag "curl-8_17_0")  # this tag is safe to use because it is a GitHub immutable tag
+    endif()
+  endif()
+
   ExternalProject_SetIfNotDefined(
     Slicer_${proj}_GIT_REPOSITORY
     "${EP_GIT_PROTOCOL}://github.com/curl/curl.git"
@@ -59,7 +72,7 @@ if((NOT DEFINED CURL_INCLUDE_DIR
 
   ExternalProject_SetIfNotDefined(
     Slicer_${proj}_GIT_TAG
-    "curl-8_17_0"
+    "${_curl_git_tag}"
     QUIET
     )
 

@@ -95,6 +95,7 @@ set(libs
 if(WIN32)
   list(APPEND libs
     # For curl
+    bcrypt  # for BCryptGenRandom
     iphlpapi  # for if_nametoindex
     ws2_32  # for Windows sockets
     )
