@@ -164,12 +164,12 @@ class SelfTestsLogic:
 
 
 def SelfTestsTest():
-    if hasattr(slicer, "selfTests"):
-        logic = SelfTestsLogic(list(slicer.selfTests.keys()))
-        logic.run()
+    logic = SelfTestsLogic(getattr(slicer, "selfTests", {}))
+    logic.run()
     print(logic.results)
-    print("SelfTestsTest Passed!")
-    return logic.failed == []
+    success = logic.failed == []
+    print("SelfTestsTest Passed!" if success else "SelfTestsTest Failed!")
+    return success
 
 
 def SelfTestsDemo():
