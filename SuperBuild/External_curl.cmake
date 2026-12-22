@@ -51,6 +51,22 @@ if((NOT DEFINED CURL_INCLUDE_DIR
     endif()
   endif()
 
+  set(_curl_git_tag "curl-8_24_0")
+  if(CURL_ENABLE_SSL AND NOT DEFINED Slicer_curl_GIT_TAG
+      AND NOT DEFINED ENV{Slicer_curl_GIT_TAG})
+    set(_curl_openssl_version "${OPENSSL_VERSION}")
+    if(NOT Slicer_USE_SYSTEM_OpenSSL AND DEFINED Slicer_OpenSSL_MAJOR_VERSION)
+      set(_curl_openssl_version "${Slicer_OpenSSL_MAJOR_VERSION}")
+    endif()
+    if(NOT _curl_openssl_version)
+      message(FATAL_ERROR "Cannot determine the OpenSSL version for curl. Set OPENSSL_VERSION for externally provided OpenSSL libraries.")
+    endif()
+    # curl >= 8.18 requires OpenSSL >= 3.0.
+    if(_curl_openssl_version VERSION_LESS "3.0")
+      set(_curl_git_tag "curl-8_17_0")
+    endif()
+  endif()
+
   ExternalProject_SetIfNotDefined(
     Slicer_${proj}_GIT_REPOSITORY
     "${EP_GIT_PROTOCOL}://github.com/curl/curl.git"
@@ -59,7 +75,7 @@ if((NOT DEFINED CURL_INCLUDE_DIR
 
   ExternalProject_SetIfNotDefined(
     Slicer_${proj}_GIT_TAG
-    "curl-8_17_0"
+    "${_curl_git_tag}"
     QUIET
     )
 
