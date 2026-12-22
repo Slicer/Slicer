@@ -121,3 +121,10 @@ if(SlicerBaseCLI_SRCS)
     ARCHIVE DESTINATION ${Slicer_INSTALL_LIB_DIR} COMPONENT Development
     )
 endif()
+
+# --------------------------------------------------------------------------
+# Testing
+# --------------------------------------------------------------------------
+if(BUILD_TESTING)
+  add_subdirectory(Testing)
+endif()
