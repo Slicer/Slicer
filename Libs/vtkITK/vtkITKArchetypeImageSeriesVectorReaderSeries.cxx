@@ -26,10 +26,6 @@
 #include <itkOrientImageFilter.h>
 #ifdef VTKITK_BUILD_DICOM_SUPPORT
 # include <itkGDCMImageIO.h>
-
-// GDCM includes
-# include "gdcmDict.h"      /// access to dictionary
-# include "gdcmDictEntry.h" /// access to dictionary
 #endif
 
 vtkStandardNewMacro(vtkITKArchetypeImageSeriesVectorReaderSeries);
