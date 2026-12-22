@@ -48,26 +48,37 @@
     </widget>
    </item>
    <item row="1" column="1">
-    <widget class="ctkVTKDataSetArrayComboBox" name="ActiveScalarComboBox"/>
-   </item>
-   <item row="1" column="2">
-    <widget class="QSpinBox" name="ActiveScalarComponentSpinBox">
-     <property name="toolTip">
-      <string>Component of a multi-component array (such as a vector) that the colors, the displayed range and the threshold use. Magnitude uses the length of the vectors.</string>
-     </property>
-     <property name="specialValueText">
-      <string>Magnitude</string>
-     </property>
-     <property name="minimum">
-      <number>-1</number>
-     </property>
-     <property name="maximum">
-      <number>2</number>
-     </property>
-     <property name="value">
-      <number>-1</number>
-     </property>
-    </widget>
+    <layout class="QHBoxLayout" name="ActiveScalarLayout" stretch="1,0">
+     <item>
+      <widget class="ctkVTKDataSetArrayComboBox" name="ActiveScalarComboBox">
+       <property name="sizePolicy">
+        <sizepolicy hsizetype="Expanding" vsizetype="Fixed">
+         <horstretch>0</horstretch>
+         <verstretch>0</verstretch>
+        </sizepolicy>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QSpinBox" name="ActiveScalarComponentSpinBox">
+       <property name="toolTip">
+        <string>Component of a multi-component array (such as a vector) that the colors, the displayed range and the threshold use. Magnitude uses the length of the vectors.</string>
+       </property>
+       <property name="specialValueText">
+        <string>Magnitude</string>
+       </property>
+       <property name="minimum">
+        <number>-1</number>
+       </property>
+       <property name="maximum">
+        <number>2</number>
+       </property>
+       <property name="value">
+        <number>-1</number>
+       </property>
+      </widget>
+     </item>
+    </layout>
    </item>
    <item row="2" column="0">
     <widget class="QLabel" name="ScalarsColorTableLabel">
@@ -76,8 +87,15 @@
      </property>
     </widget>
    </item>
-   <item row="2" column="1" colspan="2">
-    <widget class="qMRMLColorTableComboBox" name="ScalarsColorNodeComboBox"/>
+   <item row="2" column="1">
+    <widget class="qMRMLColorTableComboBox" name="ScalarsColorNodeComboBox">
+     <property name="sizePolicy">
+      <sizepolicy hsizetype="Ignored" vsizetype="Preferred">
+       <horstretch>0</horstretch>
+       <verstretch>0</verstretch>
+      </sizepolicy>
+     </property>
+    </widget>
    </item>
    <item row="3" column="0">
     <widget class="QLabel" name="ScalarRangeModeLabel">
@@ -86,7 +104,7 @@
      </property>
     </widget>
    </item>
-   <item row="3" column="1" colspan="2">
+   <item row="3" column="1">
     <widget class="QComboBox" name="DisplayedScalarRangeModeComboBox">
      <property name="toolTip">
       <string>Set the scalar range mode flag. Data (auto) updates the Display Scalar Range from the scalar range of the data. Direct color mapping option bypasses lookup table and uses scalar values as RGB color.</string>
@@ -128,8 +146,14 @@
      </property>
     </widget>
    </item>
-   <item row="4" column="1" colspan="2">
+   <item row="4" column="1">
     <widget class="qMRMLRangeWidget" name="DisplayedScalarRangeWidget">
+     <property name="sizePolicy">
+      <sizepolicy hsizetype="Ignored" vsizetype="Preferred">
+       <horstretch>0</horstretch>
+       <verstretch>0</verstretch>
+      </sizepolicy>
+     </property>
      <property name="toolTip">
       <string>Set the display scalar range, used when the Display option is selected.</string>
      </property>
@@ -143,25 +167,35 @@
     </widget>
    </item>
    <item row="5" column="1">
-    <widget class="QCheckBox" name="ThresholdCheckBox">
-     <property name="sizePolicy">
-      <sizepolicy hsizetype="Fixed" vsizetype="Fixed">
-       <horstretch>0</horstretch>
-       <verstretch>0</verstretch>
-      </sizepolicy>
-     </property>
-     <property name="toolTip">
-      <string>Apply thresholding to your displayed model based on its scalar values. Some cells normals might be flipped, in which case you
+    <layout class="QHBoxLayout" name="ThresholdLayout" stretch="0,1">
+     <item>
+      <widget class="QCheckBox" name="ThresholdCheckBox">
+       <property name="sizePolicy">
+        <sizepolicy hsizetype="Fixed" vsizetype="Fixed">
+         <horstretch>0</horstretch>
+         <verstretch>0</verstretch>
+        </sizepolicy>
+       </property>
+       <property name="toolTip">
+        <string>Apply thresholding to your displayed model based on its scalar values. Some cells normals might be flipped, in which case you
 should set &quot;backface&quot; and &quot;frontface&quot; to OFF in the Representation options to visualize all cells.</string>
-     </property>
-    </widget>
-   </item>
-   <item row="5" column="2">
-    <widget class="ctkRangeWidget" name="ThresholdRangeWidget">
-     <property name="toolTip">
-      <string>Range used to threshold scalar values.</string>
-     </property>
-    </widget>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="ctkRangeWidget" name="ThresholdRangeWidget">
+       <property name="sizePolicy">
+        <sizepolicy hsizetype="Ignored" vsizetype="Preferred">
+         <horstretch>0</horstretch>
+         <verstretch>0</verstretch>
+        </sizepolicy>
+       </property>
+       <property name="toolTip">
+        <string>Range used to threshold scalar values.</string>
+       </property>
+      </widget>
+     </item>
+    </layout>
    </item>
   </layout>
  </widget>
