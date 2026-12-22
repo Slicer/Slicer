@@ -19,7 +19,7 @@ ExternalData_add_test(${SEM_DATA_MANAGEMENT_TARGET}
   NAME ${testname} COMMAND ${SEM_LAUNCH_COMMAND} $<TARGET_FILE:${CLP}Test>
   ModuleEntryPoint
   --gridSize 5
-  --outputtransform ${TEMP}/TestGridTransformRegistrationTest00Transform.txt
+  --outputtransform ${TEMP}/TestGridTransformRegistrationTest00Transform.nrrd
   DATA{${INPUT}/CTHeadAxial.nhdr,CTHeadAxial.raw.gz}
   DATA{${INPUT}/CTHeadAxial.nhdr,CTHeadAxial.raw.gz}
   )
