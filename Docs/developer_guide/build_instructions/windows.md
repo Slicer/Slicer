@@ -23,7 +23,7 @@ Slicer relies on a number of large third-party libraries (such VTK, ITK, DCMTK),
 - [Qt](https://www.qt.io/download-open-source): Download the Qt universal installer and then set up either Qt5 or Qt6 as described below.
   - Qt5 (current stable, officially supported version): Install Qt 5.15.2. In the Select Components tab of the universal installer, click Categories, select Archive, and click Filter to fetch older versions of Qt. Qt version 5.15.2 and its components can be selected by expanding the `Qt` category. Components required: `MSVC2019 64-bit`, `Qt WebEngine`. Installing `Sources` and `Qt Debug Information Files` are recommended for debugging (they allow stepping into Qt files with the debugger in debug-mode builds).
   - Qt6 (experimental): Download the Qt universal installer and run the tool. On the "Customize" page of the Qt Maintenance Tool, expand the "Qt" tree. Then expand the tree matching the latest version of Qt 6 (minimum tested version is Qt-6.9.3, recommended version is the latest supported open-source version). Select `MSVC 2022 64-bit`. Selecting `Sources` and `Qt Debug Information Files` are recommended for debugging (they allow stepping into Qt files with the debugger in debug-mode builds). Expand the "Additional Libraries" tree and select `Qt 5 Compatibility module`, `Qt Multimedia`, `Qt Positioning`, `Qt Shader Tools`, `Qt State Machines`, `Qt WebChannel`. Collapse the "Qt" tree. Expand the "Extensions" tree, then expand "Qt WebEngine" and finally expand the corresponding tree matching the chosen Qt version (e.g. 6.9.3). Select `MSVC 2022 x64`.
-    - Starting with Qt 6.12, Qt WebEngine has a [separate release cadence](https://www.qt.io/blog/new-release-cadence-for-qt-webengine-and-qt-pdf). The Maintenance Tool may list it with a different version (for example, `Qt WebEngine 6.140.0`) under the initial patch release of the corresponding Qt minor version (`Qt 6.12.0`). To use Qt 6.12.1 with that WebEngine extension, set `Qt6_DIR` to the Qt 6.12.1 kit and add the Qt 6.12.0 CMake package directory with `QT_ADDITIONAL_PACKAGES_PREFIX_PATH`, as shown below.
+    - Starting with Qt 6.12, Qt WebEngine has a [separate release cadence](https://www.qt.io/blog/new-release-cadence-for-qt-webengine-and-qt-pdf) and version number. Select the WebEngine extension for the chosen Qt kit when available; a compatible prebuilt extension may not be available immediately after a Qt release. If WebEngine is installed in a separate prefix, check its release notes for compatibility and see the separate-prefix instructions below.
   - Note: These are all free, open-source components with LGPL license which allow free usage for any purpose, for any individuals or companies.
 - [NSIS](https://nsis.sourceforge.io/Download) (optional): Needed if packaging Slicer. Make sure you install the language packs.
 
@@ -87,12 +87,19 @@ cd C:\D
 "C:\Program Files\CMake\bin\cmake.exe" --build C:\D\SD --config Debug
 ```
 
-For Qt6, replace the `Qt5_DIR` option with the following Qt 6.12.1 and WebEngine 6.140.0 options:
+For Qt6 with WebEngine installed in the same Qt kit, replace the `Qt5_DIR` option with:
 
 ```bat
 -DQt6_DIR:PATH=C:/Qt/6.12.1/msvc2022_64/lib/cmake/Qt6 ^
--DQT_ADDITIONAL_PACKAGES_PREFIX_PATH:PATH=C:/Qt/6.12.0/msvc2022_64/lib/cmake
 ```
+
+If a compatible WebEngine installation is in a separate prefix, also set `QT_ADDITIONAL_PACKAGES_PREFIX_PATH` to its `lib/cmake` directory. For example:
+
+```bat
+-DQT_ADDITIONAL_PACKAGES_PREFIX_PATH:PATH=C:/Qt/6.12.0/msvc2022_64/lib/cmake ^
+```
+
+Check the WebEngine release notes before mixing installations; a source-compatible Qt version does not necessarily have compatible prebuilt binaries. When switching installations, clear any stale `QT_ADDITIONAL_PACKAGES_PREFIX_PATH` and cached Qt package paths.
 
 ### Using graphical user interface (alternative solution)
 
@@ -100,7 +107,7 @@ For Qt6, replace the `Qt5_DIR` option with the following Qt 6.12.1 and WebEngine
 - Set `Where is the source code` to `<Slicer_SOURCE>` location
 - Set `Where to build the binaries` to `<Slicer_BUILD>` location. Do not configure yet!
 - Add `Qt5_DIR` variable pointing to Qt5 folder: click Add entry button, set `Name` to `Qt5_DIR`, set `Type` to `PATH`, and set `Value` to the Qt5 folder, such as `C:\Qt\5.15.2\msvc2019_64\lib\cmake\Qt5`.
-- For Qt6, add `Qt6_DIR` pointing to the Qt 6.12.1 kit and `QT_ADDITIONAL_PACKAGES_PREFIX_PATH` pointing to the Qt 6.12.0 `lib\cmake` directory, as described above.
+- For Qt6, add `Qt6_DIR` pointing to the chosen Qt kit. Add `QT_ADDITIONAL_PACKAGES_PREFIX_PATH` only if a compatible WebEngine installation is in a separate prefix, as described above.
 - Click `Configure`
 - Select your compiler: `Visual Studio 17 2022`, and click `Finish`
 - Click `Generate` and wait for project generation to finish (may take a few minutes)
