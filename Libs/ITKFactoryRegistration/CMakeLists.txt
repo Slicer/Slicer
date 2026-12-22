@@ -27,18 +27,16 @@ set(ITK_IO_MODULES_USED
   ITKIOTransformHDF5
   ITKIOTransformInsightLegacy
   ITKIOTransformMatlab
-  MGHIO
   ITKIOMINC
-  IOScanco
   )
 if(Slicer_BUILD_DICOM_SUPPORT)
   list(APPEND ITK_IO_MODULES_USED ITKIODCMTK)
 endif()
 
+find_package(ITK 4.6 REQUIRED)
 # Optionally skip IO modules that are not available in the ITK build (for example, WebAssembly builds
 # of ITK do not include IO modules that depend on HDF5 or DCMTK).
 if(ITKFactoryRegistration_SKIP_IO_MODULES)
-  find_package(ITK 4.6 REQUIRED)
   foreach(_module IN LISTS ITK_IO_MODULES_USED)
     if(NOT _module IN_LIST ITK_MODULES_ENABLED)
       message(STATUS "ITKFactoryRegistration: skipping unavailable ITK IO module ${_module}")
@@ -46,6 +44,15 @@ if(ITKFactoryRegistration_SKIP_IO_MODULES)
     endif()
   endforeach()
 endif()
+foreach(_mod IN ITEMS MGHIO IOScanco)
+  if("${_mod}" IN_LIST ITK_MODULES_ENABLED)
+    list(APPEND ITK_IO_MODULES_USED ${_mod})
+  elseif(Slicer_USE_SYSTEM_ITK)
+    message(WARNING "ITKFactoryRegistration: optional ITK remote module '${_mod}' not found in system ITK; skipping.")
+  else()
+    message(FATAL_ERROR "ITKFactoryRegistration: required ITK remote module '${_mod}' not found in ITK.")
+  endif()
+endforeach()
 
 set(${PROJECT_NAME}_ITK_COMPONENTS
   ITKIOImageBase
