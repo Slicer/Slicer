@@ -104,7 +104,10 @@ class AbstractScriptedSegmentEditorEffect:
         if not imageData:
             return
         import math
-        spinbox.unitAwareProperties = spinbox.unitAwareProperties & ~(slicer.qMRMLSpinBox.MinimumValue | slicer.qMRMLSpinBox.MaximumValue | slicer.qMRMLSpinBox.Precision)
+        # Only get prefix and suffix from the unit node, because minimum, maximum, and precision are set below.
+        # The current property value is not used, because with Qt6 PythonQt returns flags properties
+        # as an object that does not support bitwise operations.
+        spinbox.unitAwareProperties = slicer.qMRMLSpinBox.Prefix | slicer.qMRMLSpinBox.Suffix
         stepSize = 10 ** (math.floor(math.log10(min(imageData.GetSpacing()) / 10.0)))
         spinbox.minimum = stepSize
         spinbox.maximum = 10 ** (math.ceil(math.log10(max(imageData.GetSpacing()) * 100.0)))
