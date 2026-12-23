@@ -20,6 +20,7 @@
 
 // VTK includes
 #include <vtkCallbackCommand.h>
+#include <vtkDataArray.h>
 #include <vtkNew.h>
 #include <vtkVersion.h>
 #include <vtkPointData.h>
@@ -102,6 +103,40 @@ bool TestEffectiveExtent()
   image->SetScalarComponentFromFloat(-17, 2, 15, 0, 1);
   const int cropped[6] = { -17, 65, -5, 5, 10, 18 };
   return checkExtent(cropped);
+}
+
+//----------------------------------------------------------------------------
+bool TestEffectiveExtentMultiComponent()
+{
+  // A voxel is in the effective extent if any of its components is above the threshold
+  vtkNew<vtkOrientedImageData> image;
+  image->SetExtent(-3, 96, 2, 8, -4, 1);
+  image->AllocateScalars(VTK_SHORT, 3);
+  image->GetPointData()->GetScalars()->Fill(0);
+  int actual[6] = { 0 };
+  if (vtkOrientedImageDataResample::CalculateEffectiveExtent(image, actual))
+  {
+    std::cerr << "Effective extent of an empty multi-component image is expected to be invalid" << std::endl;
+    return false;
+  }
+  image->SetScalarComponentFromDouble(5, 3, -2, 2, 1);
+  image->SetScalarComponentFromDouble(90, 7, 0, 0, 1);
+  image->SetScalarComponentFromDouble(40, 4, -1, 1, 1);
+  const int expected[6] = { 5, 90, 3, 7, -2, 0 };
+  if (!vtkOrientedImageDataResample::CalculateEffectiveExtent(image, actual))
+  {
+    std::cerr << "Failed to compute effective extent of a multi-component image" << std::endl;
+    return false;
+  }
+  for (int i = 0; i < 6; ++i)
+  {
+    if (actual[i] != expected[i])
+    {
+      std::cerr << "Multi-component effective extent mismatch at index " << i << ": expected " << expected[i] << ", got " << actual[i] << std::endl;
+      return false;
+    }
+  }
+  return true;
 }
 
 //----------------------------------------------------------------------------
@@ -574,6 +609,11 @@ int vtkSegmentationTest2(int vtkNotUsed(argc), char* vtkNotUsed(argv)[])
   vtkSegmentationConverterFactory::GetInstance()->RegisterConverterRule(vtkSmartPointer<vtkClosedSurfaceToBinaryLabelmapConversionRule>::New());
 
   if (!TestEffectiveExtent())
+  {
+    return EXIT_FAILURE;
+  }
+
+  if (!TestEffectiveExtentMultiComponent())
   {
     return EXIT_FAILURE;
   }

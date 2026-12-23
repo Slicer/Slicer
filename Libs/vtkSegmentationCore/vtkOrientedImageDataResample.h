@@ -130,7 +130,9 @@ public:
   static void FillImage(vtkImageData* image, double fillValue, const int extent[6] = nullptr);
 
 public:
-  /// Calculate effective extent of an image: the IJK extent where non-zero voxels are located
+  /// Calculate effective extent of an image: the IJK extent where voxels above the threshold are located.
+  /// If the image has multiple scalar components then a voxel is included if any of its components is above the threshold.
+  /// \return False if the image is invalid or has no voxel above the threshold (effectiveExtent is then set to an invalid extent)
   static bool CalculateEffectiveExtent(vtkOrientedImageData* image, int effectiveExtent[6], double threshold = 0.0);
 
   /// Calculate the effective extent of each label in a labelmap: the IJK extent where voxels with that label value are
