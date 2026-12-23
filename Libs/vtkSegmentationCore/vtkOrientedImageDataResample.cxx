@@ -26,6 +26,7 @@
 // VTK includes
 #include <vtkAppendPolyData.h>
 #include <vtkBoundingBox.h>
+#include <vtkDataArray.h>
 #include <vtkGeneralTransform.h>
 #include <vtkImageCast.h>
 #include <vtkImageConstantPad.h>
@@ -49,6 +50,7 @@
 #include <limits>
 #include <map>
 #include <set>
+#include <type_traits>
 #include <vector>
 
 vtkStandardNewMacro(vtkOrientedImageDataResample);
@@ -580,108 +582,172 @@ bool vtkOrientedImageDataResample::IsEqual(vtkMatrix4x4* lhs, vtkMatrix4x4* rhs)
 }
 
 //----------------------------------------------------------------------------
+// Returns true if any of the values is above the threshold.
+// The values are processed in blocks without branching to allow the compiler to vectorize the loop.
+// No single form of the loop is vectorized by all compilers for all types, therefore two forms are used:
+// - Computing the maximum is the fastest for integers with all compilers. GCC vectorizes only this form, and only
+//   for integers, but it is the fastest form with GCC for floating-point values, too.
+// - Combining the comparison results with OR is the fastest for floating-point values with Visual Studio and Clang
+//   (Clang on ARM does not vectorize the maximum computation for them). The results must be accumulated in an integer
+//   that has the same size as the values (and not in a bool) to get vectorized by Visual Studio.
+template <typename T>
+static bool ContainsValueAboveThreshold(const T* values, vtkIdType count, T threshold)
+{
+#if defined(__GNUC__) && !defined(__clang__)
+  constexpr bool combineComparisonResults = false;
+#else
+  constexpr bool combineComparisonResults = std::is_floating_point<T>::value;
+#endif
+  constexpr vtkIdType blockSize = 64 / sizeof(T);
+  for (; count >= blockSize; values += blockSize, count -= blockSize)
+  {
+    if constexpr (combineComparisonResults)
+    {
+      // Combine the comparison results (NaN is not above the threshold)
+      using MaskType = std::conditional_t<sizeof(T) == sizeof(vtkTypeUInt64), vtkTypeUInt64, vtkTypeUInt32>;
+      MaskType found = 0;
+      for (vtkIdType i = 0; i < blockSize; ++i)
+      {
+        found |= static_cast<MaskType>(values[i] > threshold);
+      }
+      if (found != 0)
+      {
+        return true;
+      }
+    }
+    else
+    {
+      // Compute the maximum value
+      T maximum = threshold;
+      for (vtkIdType i = 0; i < blockSize; ++i)
+      {
+        maximum = values[i] > maximum ? values[i] : maximum;
+      }
+      if (maximum > threshold)
+      {
+        return true;
+      }
+    }
+  }
+  return std::any_of(values, values + count, [threshold](T value) { return value > threshold; });
+}
+
+//----------------------------------------------------------------------------
+// Computes the effective extent of an image.
+// Each face of the extent is moved inward until it reaches a value above the threshold,
+// therefore a labelmap that is already cropped to its content is processed almost immediately.
+// Components of a voxel are stored next to each other, therefore a multi-component image is processed
+// as a single-component image that has numberOfComponents times more columns.
 template <typename T>
 void CalculateEffectiveExtentGeneric(vtkOrientedImageData* image, int effectiveExtent[6], T threshold)
 {
-  // Get increments to march through image
-  int* wholeExt = image->GetExtent();
-
-  effectiveExtent[0] = wholeExt[1] + 1;
-  effectiveExtent[1] = wholeExt[0] - 1;
-  effectiveExtent[2] = wholeExt[3] + 1;
-  effectiveExtent[3] = wholeExt[2] - 1;
-  effectiveExtent[4] = wholeExt[5] + 1;
-  effectiveExtent[5] = wholeExt[4] - 1;
-
-  if (image->GetScalarPointer() == nullptr)
+  vtkOrientedImageDataResample::InvalidateExtent(effectiveExtent);
+  vtkDataArray* scalars = image->GetPointData()->GetScalars();
+  if (!scalars || scalars->GetNumberOfTuples() < image->GetNumberOfPoints())
   {
     // no image data is allocated, return with empty extent
     return;
   }
-
-  // Loop through output pixels
-  for (int k = wholeExt[4]; k <= wholeExt[5]; k++)
+  const int* wholeExt = image->GetExtent();
+  if (!scalars->HasStandardMemoryLayout())
   {
-    for (int j = wholeExt[2]; j <= wholeExt[3]; j++)
+    // Voxels are not stored in a single contiguous buffer (this is not expected to happen for images).
+    // The whole extent is always a valid (but not necessarily the smallest) effective extent.
+    vtkGenericWarningMacro("vtkOrientedImageDataResample::CalculateEffectiveExtent: scalar array does not use standard memory layout,"
+                           " the whole extent of the image is used");
+    std::copy(wholeExt, wholeExt + 6, effectiveExtent);
+    return;
+  }
+  const T* data = static_cast<const T*>(scalars->GetVoidPointer(0));
+  const int numberOfComponents = scalars->GetNumberOfComponents();
+  // nx is the number of scalar values in a row
+  const vtkIdType nx = (static_cast<vtkIdType>(wholeExt[1]) - wholeExt[0] + 1) * numberOfComponents;
+  const vtkIdType ny = static_cast<vtkIdType>(wholeExt[3]) - wholeExt[2] + 1;
+  const vtkIdType nz = static_cast<vtkIdType>(wholeExt[5]) - wholeExt[4] + 1;
+  if (nx <= 0 || ny <= 0 || nz <= 0)
+  {
+    return;
+  }
+  const vtkIdType sliceSize = nx * ny;
+
+  auto containsForeground = [threshold](const T* values, vtkIdType count) { return ContainsValueAboveThreshold(values, count, threshold); };
+
+  // First and last non-empty slice
+  vtkIdType zMin = 0;
+  while (zMin < nz && !containsForeground(data + zMin * sliceSize, sliceSize))
+  {
+    ++zMin;
+  }
+  if (zMin == nz)
+  {
+    // empty image
+    return;
+  }
+  vtkIdType zMax = nz - 1;
+  while (zMax > zMin && !containsForeground(data + zMax * sliceSize, sliceSize))
+  {
+    --zMax;
+  }
+
+  // First and last non-empty row
+  auto rowContainsForeground = [&](vtkIdType y)
+  {
+    for (vtkIdType z = zMin; z <= zMax; ++z)
     {
-      bool currentLineInEffectiveExtent = (k >= effectiveExtent[4] && k <= effectiveExtent[5] && j >= effectiveExtent[2] && j <= effectiveExtent[3]);
-      int i = wholeExt[0];
-      T* imagePtr = static_cast<T*>(image->GetScalarPointer(i, j, k));
-      int firstSegmentEnd = currentLineInEffectiveExtent ? effectiveExtent[0] : wholeExt[1];
-      for (; i <= firstSegmentEnd; i++)
+      if (containsForeground(data + z * sliceSize + y * nx, nx))
       {
-        if (*(imagePtr++) > threshold)
+        return true;
+      }
+    }
+    return false;
+  };
+  vtkIdType yMin = 0;
+  while (!rowContainsForeground(yMin))
+  {
+    ++yMin;
+  }
+  vtkIdType yMax = ny - 1;
+  while (yMax > yMin && !rowContainsForeground(yMax))
+  {
+    --yMax;
+  }
+
+  // First and last non-empty column. Only the part of each row that is outside the columns found so far is tested.
+  // Start from the middle slice, because compact objects are usually the widest there.
+  vtkIdType xMin = nx;
+  vtkIdType xMax = -1;
+  const vtkIdType numberOfSlices = zMax - zMin + 1;
+  for (vtkIdType sliceIndex = 0; sliceIndex < numberOfSlices && (xMin > 0 || xMax < nx - 1); ++sliceIndex)
+  {
+    const vtkIdType z = zMin + (numberOfSlices / 2 + sliceIndex) % numberOfSlices;
+    for (vtkIdType y = yMin; y <= yMax; ++y)
+    {
+      const T* row = data + z * sliceSize + y * nx;
+      if (containsForeground(row, xMin))
+      {
+        xMin = 0;
+        while (!(row[xMin] > threshold))
         {
-          if (i < effectiveExtent[0])
-          {
-            effectiveExtent[0] = i;
-          }
-          if (i > effectiveExtent[1])
-          {
-            effectiveExtent[1] = i;
-          }
-          if (j < effectiveExtent[2])
-          {
-            effectiveExtent[2] = j;
-          }
-          if (j > effectiveExtent[3])
-          {
-            effectiveExtent[3] = j;
-          }
-          if (k < effectiveExtent[4])
-          {
-            effectiveExtent[4] = k;
-          }
-          if (k > effectiveExtent[5])
-          {
-            effectiveExtent[5] = k;
-          }
-          currentLineInEffectiveExtent = true;
-          break;
+          ++xMin;
         }
       }
-      if (!currentLineInEffectiveExtent)
+      if (containsForeground(row + xMax + 1, nx - 1 - xMax))
       {
-        // We haven't found any non-empty voxel in this line
-        continue;
-      }
-      // Now we need to find the other end of the extent: the last non-empty voxel in the line.
-      // The fastest way to find it is to start backward search from the end of the line.
-      i = wholeExt[1];
-      imagePtr = static_cast<T*>(image->GetScalarPointer(i, j, k));
-      for (; i > effectiveExtent[1]; i--)
-      {
-        if (*(imagePtr--) > threshold)
+        xMax = nx - 1;
+        while (!(row[xMax] > threshold))
         {
-          if (i < effectiveExtent[0])
-          {
-            effectiveExtent[0] = i;
-          }
-          if (i > effectiveExtent[1])
-          {
-            effectiveExtent[1] = i;
-          }
-          if (j < effectiveExtent[2])
-          {
-            effectiveExtent[2] = j;
-          }
-          if (j > effectiveExtent[3])
-          {
-            effectiveExtent[3] = j;
-          }
-          if (k < effectiveExtent[4])
-          {
-            effectiveExtent[4] = k;
-          }
-          if (k > effectiveExtent[5])
-          {
-            effectiveExtent[5] = k;
-          }
-          break;
+          --xMax;
         }
       }
     }
   }
+
+  effectiveExtent[0] = static_cast<int>(wholeExt[0] + xMin / numberOfComponents);
+  effectiveExtent[1] = static_cast<int>(wholeExt[0] + xMax / numberOfComponents);
+  effectiveExtent[2] = static_cast<int>(wholeExt[2] + yMin);
+  effectiveExtent[3] = static_cast<int>(wholeExt[2] + yMax);
+  effectiveExtent[4] = static_cast<int>(wholeExt[4] + zMin);
+  effectiveExtent[5] = static_cast<int>(wholeExt[4] + zMax);
 }
 
 //----------------------------------------------------------------------------

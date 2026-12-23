@@ -55,6 +55,7 @@ Copyright (c) Laboratory for Percutaneous Surgery (PerkLab)
 #include <vtkImageFillROI.h>
 #include <vtkImageMathematics.h>
 #include <vtkImageThreshold.h>
+#include <vtkMath.h>
 #include <vtkMatrix4x4.h>
 #include <vtkNew.h>
 #include <vtkObjectFactory.h>
@@ -1858,7 +1859,7 @@ void vtkSlicerSegmentEditorLogic::ModifySegmentByLabelmap(vtkMRMLSegmentationNod
   // Copy the temporary padded modifier labelmap to the segment.
   // Mask and threshold was already applied on modifier labelmap at this point if requested.
   const int* extent = modificationExtent;
-  if (extent[0] > extent[1] || extent[2] > extent[3] || extent[4] > extent[5])
+  if (extent && (extent[0] > extent[1] || extent[2] > extent[3] || extent[4] > extent[5]))
   {
     // invalid extent, it means we have to work with the entire modifier labelmap
     extent = nullptr;
@@ -1911,6 +1912,27 @@ void vtkSlicerSegmentEditorLogic::ModifySegmentByLabelmap(vtkMRMLSegmentationNod
   inverter->ThresholdByLower(0);
   inverter->SetOutputScalarTypeToUnsignedChar();
 
+  // Only invert the region consumed by the merge. Keep the full image for
+  // unbounded edits and for extents that VTK cannot request from the input.
+  auto createInvertedModifierLabelmap = [inverter, modifierLabelmap, extent]()
+  {
+    if (extent && vtkMath::ExtentIsWithinOtherExtent(extent, modifierLabelmap->GetExtent()))
+    {
+      inverter->UpdateExtent(extent);
+    }
+    else
+    {
+      inverter->Update();
+    }
+
+    vtkSmartPointer<vtkOrientedImageData> invertedModifierLabelmap = vtkSmartPointer<vtkOrientedImageData>::New();
+    invertedModifierLabelmap->ShallowCopy(inverter->GetOutput());
+    vtkNew<vtkMatrix4x4> imageToWorldMatrix;
+    modifierLabelmap->GetImageToWorldMatrix(imageToWorldMatrix.GetPointer());
+    invertedModifierLabelmap->SetGeometryFromImageToWorldMatrix(imageToWorldMatrix.GetPointer());
+    return invertedModifierLabelmap;
+  };
+
   if (modificationMode == ModificationModeSet)
   {
     vtkSmartPointer<vtkImageThreshold> segmentInverter = vtkSmartPointer<vtkImageThreshold>::New();
@@ -1956,12 +1978,7 @@ void vtkSlicerSegmentEditorLogic::ModifySegmentByLabelmap(vtkMRMLSegmentationNod
   }
   else if (modificationMode == vtkSlicerSegmentEditorLogic::ModificationModeRemove || modificationMode == vtkSlicerSegmentEditorLogic::ModificationModeRemoveAll)
   {
-    inverter->Update();
-    vtkNew<vtkOrientedImageData> invertedModifierLabelmap;
-    invertedModifierLabelmap->ShallowCopy(inverter->GetOutput());
-    vtkNew<vtkMatrix4x4> imageToWorldMatrix;
-    modifierLabelmap->GetImageToWorldMatrix(imageToWorldMatrix.GetPointer());
-    invertedModifierLabelmap->SetGeometryFromImageToWorldMatrix(imageToWorldMatrix.GetPointer());
+    vtkSmartPointer<vtkOrientedImageData> invertedModifierLabelmap = createInvertedModifierLabelmap();
     bool minimumOfAllSegments = modificationMode == vtkSlicerSegmentEditorLogic::ModificationModeRemoveAll;
     if (!vtkSlicerSegmentationsModuleLogic::SetBinaryLabelmapToSegment(invertedModifierLabelmap.GetPointer(),
                                                                        segmentationNode,
@@ -2004,12 +2021,7 @@ void vtkSlicerSegmentEditorLogic::ModifySegmentByLabelmap(vtkMRMLSegmentationNod
           || modificationMode == vtkSlicerSegmentEditorLogic::ModificationModeAdd //
           || modificationMode == vtkSlicerSegmentEditorLogic::ModificationModeRemoveAll))
   {
-    inverter->Update();
-    vtkNew<vtkOrientedImageData> invertedModifierLabelmap;
-    invertedModifierLabelmap->ShallowCopy(inverter->GetOutput());
-    vtkNew<vtkMatrix4x4> imageToWorldMatrix;
-    modifierLabelmap->GetImageToWorldMatrix(imageToWorldMatrix.GetPointer());
-    invertedModifierLabelmap->SetGeometryFromImageToWorldMatrix(imageToWorldMatrix.GetPointer());
+    vtkSmartPointer<vtkOrientedImageData> invertedModifierLabelmap = createInvertedModifierLabelmap();
 
     std::map<vtkDataObject*, bool> erased;
     for (const std::string& eraseSegmentID : segmentsToErase)
