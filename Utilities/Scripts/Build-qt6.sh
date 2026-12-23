@@ -11,7 +11,7 @@
 #   MACOS_DEPLOYMENT_TARGET is the minimum macOS version to target (default:
 #   15.0). Used for both the OpenSSL build and the Qt CMake configuration.
 #   For Qt 6.12 or newer, QTWEBENGINE_VERSION selects the separately released
-#   Qt WebEngine source version (default: 6.140.0). Check its release notes for
+#   Qt WebEngine source version (default: 6.140.1). Check its release notes for
 #   compatibility with the chosen Qt version.
 #
 # Examples:
@@ -19,7 +19,7 @@
 #   ./Build-qt6.sh 6.12.1                # build a specific Qt version for arm64
 #   ./Build-qt6.sh 6.12.1 x86_64         # build a specific Qt version for x86_64
 #   ./Build-qt6.sh 6.12.1 arm64 15.0     # target a different minimum macOS version
-#   QTWEBENGINE_VERSION=6.140.0 ./Build-qt6.sh 6.12.1
+#   QTWEBENGINE_VERSION=6.140.1 ./Build-qt6.sh 6.12.1
 #   ./Build-qt6.sh --help                # show usage
 #
 # Run this script from the directory where Qt should be downloaded, built,
@@ -37,7 +37,7 @@ usage() {
   echo "  QT_VERSION                Qt version to build from source (default: 6.12.1, must be 6.8 or newer)"
   echo "  ARCH                      macOS architecture to build for: arm64 (default) or x86_64"
   echo "  MACOS_DEPLOYMENT_TARGET   Minimum macOS version to target (default: 15.0)"
-  echo "  QTWEBENGINE_VERSION       Separate WebEngine version for Qt 6.12+ (environment variable; default: 6.140.0)"
+  echo "  QTWEBENGINE_VERSION       Separate WebEngine version for Qt 6.12+ (environment variable; default: 6.140.1)"
   echo ""
   echo "Example:"
   echo "  $(basename "$0") 6.12.1 arm64 15.0"
@@ -61,9 +61,9 @@ fi
 SEPARATE_WEBENGINE=false
 if [ "$(printf '%s\n' "6.12" "${QT_VERSION}" | sort -V | head -n 1)" = "6.12" ]; then
   SEPARATE_WEBENGINE=true
-  QTWEBENGINE_VERSION="${QTWEBENGINE_VERSION:-6.140.0}"
+  QTWEBENGINE_VERSION="${QTWEBENGINE_VERSION:-6.140.1}"
   if ! [[ "${QTWEBENGINE_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-    echo "ERROR: QTWEBENGINE_VERSION must be a release version such as 6.140.0."
+    echo "ERROR: QTWEBENGINE_VERSION must be a release version such as 6.140.1."
     exit 1
   fi
 fi
