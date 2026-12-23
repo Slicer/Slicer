@@ -34,7 +34,7 @@ if((NOT DEFINED ${proj}_INCLUDE_DIR
 
   ExternalProject_SetIfNotDefined(
     Slicer_${proj}_GIT_TAG
-    "v5.8.2"
+    "4ff438ec456af147cd881dc2e168c7d555ef5b51" # v5.8.5
     QUIET
     )
 

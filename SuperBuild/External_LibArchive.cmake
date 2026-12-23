@@ -27,13 +27,13 @@ if((NOT DEFINED LibArchive_INCLUDE_DIR
 
   ExternalProject_SetIfNotDefined(
     Slicer_${proj}_GIT_REPOSITORY
-    "${EP_GIT_PROTOCOL}://github.com/Slicer/libarchive.git"
+    "${EP_GIT_PROTOCOL}://github.com/libarchive/libarchive.git"
     QUIET
     )
 
   ExternalProject_SetIfNotDefined(
     Slicer_${proj}_GIT_TAG
-    "30a9657b6c12f675fd5057cea017b2c9bd924dda" # slicer-v3.8.1-2025-06-01-9525f90ca
+    "68acf70c1fb6e490e45bbd0c29590945c29a069d" # v3.8.12
     QUIET
     )
 
