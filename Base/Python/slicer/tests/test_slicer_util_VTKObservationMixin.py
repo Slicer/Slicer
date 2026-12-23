@@ -1,5 +1,6 @@
 import unittest
 import unittest.mock
+import weakref
 
 import vtk
 
@@ -122,32 +123,144 @@ class SlicerUtilVTKObservationMixinTests(unittest.TestCase):
         self.assertEqual(group, group_)
         self.assertEqual(priority, priority_)
 
-    @unittest.expectedFailure
     def test_releaseNodes(self):
         """test_releaseNodes
 
-        This test was originally added following the introduction of :class:`weakref.WeakKeyDictionary`
-        ensuring the observed vtkObjects are garbage collected if all other references have been lost.
-        See https://github.com/Slicer/Slicer/issues/6406
+        Observed vtkObjects must be deleted if all other references have been lost,
+        and the observations of deleted objects must be forgotten, which releases their callbacks.
+        See https://github.com/Slicer/Slicer/issues/6406 and https://github.com/Slicer/Slicer/issues/6679
 
-        The problem is that if an observer is attached to an object through :class:`slicer.util.VTKObservationMixin`,
-        and if a reference to the object is not kept in Python, then the observer was automatically garbage collected
-        from the :class:`weakref.WeakKeyDictionary` even if the VTK object still exists.
-        See https://github.com/Slicer/Slicer/issues/6610
-
-        Approaches for fixing this test are discussed in https://github.com/Slicer/Slicer/issues/6679
+        Observations must still be removable if no reference to the object is kept in Python,
+        see :func:`test_removeObserver_issue6610`.
         """
         foo = Foo()
         node = vtk.vtkObject()
         callback = unittest.mock.Mock()
+        receiver = Foo()
+        receiverReference = weakref.ref(receiver)
 
         foo.addObserver(node, vtk.vtkCommand.DeleteEvent, callback)
+        foo.addObserver(node, vtk.vtkCommand.ModifiedEvent, receiver.onObjectModified)
+        del receiver
 
-        self.assertEqual(len(foo.Observations), 1)
+        self.assertEqual(len(foo.Observations), 2)
         callback.assert_not_called()
         del node
         callback.assert_called_once()
         self.assertEqual(len(foo.Observations), 0)
+        self.assertIsNone(receiverReference())
+
+    def test_removeObserversInDeleteEventCallback(self):
+        """Observers can be removed in a DeleteEvent callback.
+
+        The object that is being deleted must be skipped, even if it is observed by several mixins.
+        """
+        foos = [Foo(), Foo()]
+        deletedObject = vtk.vtkObject()
+        otherObject = vtk.vtkObject()
+        numberOfObservations = []
+
+        def onDelete(caller, event):
+            for foo in foos:
+                foo.removeObservers(method=onDelete)
+            numberOfObservations.append([len(foo.Observations) for foo in foos])
+            for foo in foos:
+                foo.removeObservers()
+
+        for foo, priority in zip(foos, [float("inf"), 0.0], strict=True):
+            foo.addObserver(deletedObject, vtk.vtkCommand.DeleteEvent, onDelete, priority=priority)
+            foo.addObserver(otherObject, vtk.vtkCommand.ModifiedEvent, foo.onObjectModified)
+
+        del deletedObject
+        self.assertEqual(numberOfObservations, [[1, 1], [0, 0]])
+        otherObject.Modified()
+        for foo in foos:
+            self.assertEqual(foo.modifiedEventCount(otherObject), 0)
+
+    def test_forwardedDeleteEvent(self):
+        """Observations are kept if the DeleteEvent of another object is forwarded to the observed object."""
+        foo = Foo()
+        obj = vtk.vtkObject()
+        foo.addObserver(obj, vtk.vtkCommand.ModifiedEvent, foo.onObjectModified)
+        # Only the requested observer is added
+        self.assertFalse(obj.HasObserver(vtk.vtkCommand.DeleteEvent))
+
+        eventForwarder = vtk.vtkEventForwarderCommand()
+        eventForwarder.SetTarget(obj)
+        eventForwarder.Execute(None, vtk.vtkCommand.DeleteEvent, "")
+        self.assertTrue(foo.hasObserver(obj, vtk.vtkCommand.ModifiedEvent, foo.onObjectModified))
+        foo.removeObservers()
+        obj.Modified()
+        self.assertEqual(foo.modifiedEventCount(obj), 0)
+
+    def test_wrappedDataObject(self):
+        """Objects that forward attributes to a VTK object can be observed and they are released when not observed anymore.
+
+        For example, dataset_adapter.WrapDataObject and parameter node wrapper are such objects.
+        """
+        from vtk.numpy_interface import dataset_adapter
+
+        foo = Foo()
+        polyData = vtk.vtkPolyData()
+        wrappedPolyData = dataset_adapter.WrapDataObject(polyData)
+        event = vtk.vtkCommand.ModifiedEvent
+        callback = unittest.mock.Mock()
+
+        foo.addObserver(wrappedPolyData, event, callback)
+        self.assertTrue(foo.hasObserver(wrappedPolyData, event, callback))
+        polyData.Modified()
+        callback.assert_called_once()
+
+        foo.removeObservers()
+        polyData.Modified()
+        callback.assert_called_once()
+
+        foo.addObserver(wrappedPolyData, event, callback)
+        foo.removeObserver(wrappedPolyData, event, callback)
+        self.assertFalse(foo.hasObserver(wrappedPolyData, event, callback))
+        polyData.Modified()
+        callback.assert_called_once()
+
+        wrappedPolyDataReference = weakref.ref(wrappedPolyData)
+        del wrappedPolyData
+        self.assertIsNone(wrappedPolyDataReference())
+
+    def test_unhashableObjects(self):
+        """Objects that are not hashable can be observed.
+
+        For example, VTK data objects such as vtkPolyData are not hashable since VTK 9.4, and arrays since VTK 9.7.
+        """
+
+        class UnhashableWrapper:
+            """Forwards observer methods to a VTK object."""
+
+            __hash__ = None
+
+            def __init__(self, obj):
+                self.AddObserver = obj.AddObserver
+                self.RemoveObserver = obj.RemoveObserver
+
+        foo = Foo()
+        polyData = vtk.vtkPolyData()
+        imageData = vtk.vtkImageData()
+        wrapper = UnhashableWrapper(imageData)
+        event = vtk.vtkCommand.ModifiedEvent
+        callback = unittest.mock.Mock()
+
+        for obj in [polyData, wrapper]:
+            foo.addObserver(obj, event, callback)
+            self.assertTrue(foo.hasObserver(obj, event, callback))
+        self.assertIs(foo.observer(event, callback), polyData)
+        polyData.Modified()
+        imageData.Modified()
+        self.assertEqual(callback.call_count, 2)
+
+        for obj in [polyData, wrapper]:
+            foo.removeObserver(obj, event, callback)
+            self.assertFalse(foo.hasObserver(obj, event, callback))
+        polyData.Modified()
+        imageData.Modified()
+        self.assertEqual(callback.call_count, 2)
 
     def test_removeObserver(self):
         foo = Foo()
@@ -215,6 +328,18 @@ class SlicerUtilVTKObservationMixinTests(unittest.TestCase):
         mixin.removeObservers()
         collection.GetItemAsObject(0).Modified()
         callback.assert_called_once()
+
+        # Case 3: Same as case 2, but the observer is removed using another Python wrapper of the object
+        callback = unittest.mock.Mock()
+        collection = vtk.vtkCollection()
+        collection.AddItem(vtk.vtkObject())
+        mixin = VTKObservationMixin()
+        mixin.addObserver(collection.GetItemAsObject(0), vtk.vtkCommand.ModifiedEvent, callback)
+        otherObjects = [vtk.vtkObject() for _ in range(100)]  # use the memory of the deleted Python wrapper
+        mixin.removeObserver(collection.GetItemAsObject(0), vtk.vtkCommand.ModifiedEvent, callback)
+        del otherObjects
+        collection.GetItemAsObject(0).Modified()
+        callback.assert_not_called()
 
     def test_removeObservers(self):
         foo = Foo()

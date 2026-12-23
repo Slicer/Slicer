@@ -103,6 +103,7 @@ set(SlicerBaseLogic_SRCS
   vtkSlicerApplicationLogic.cxx
   vtkSlicerModuleLogic.cxx
   vtkSlicerTask.cxx
+  vtkSlicerWeakReference.cxx
   vtkDataIOManagerLogic.cxx
   # slicer's vtk extensions (filters)
   vtkTransformVisualizerGlyph3D.cxx

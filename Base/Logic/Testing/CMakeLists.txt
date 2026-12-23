@@ -7,6 +7,7 @@ set(KIT_TEST_SRCS
   vtkDataIOManagerLogicTest1.cxx
   vtkSlicerApplicationLogicTest1.cxx
   vtkSlicerVersionConfigureTest1.cxx
+  vtkSlicerWeakReferenceTest1.cxx
   )
 create_test_sourcelist(Tests ${KIT}CxxTests.cxx
   ${KIT_TEST_SRCS}
@@ -21,3 +22,4 @@ set_target_properties(${KIT}CxxTests PROPERTIES FOLDER "Core-Base")
 simple_test( vtkDataIOManagerLogicTest1 )
 simple_test( vtkSlicerApplicationLogicTest1 )
 simple_test( vtkSlicerVersionConfigureTest1 )
+simple_test( vtkSlicerWeakReferenceTest1 )
