@@ -155,6 +155,11 @@ public:
 
   bool segmentationDisplayableInView(vtkMRMLAbstractViewNode* viewNode) const;
 
+  /// Returns the layout manager of the application.
+  /// Returns nullptr if there is no layout manager (the application runs without a main window)
+  /// or the application object is not available (it is being destroyed).
+  static qSlicerLayoutManager* layoutManager();
+
   QToolButton* toolButton(qSlicerSegmentEditorAbstractEffect* effect);
 
   QString sourceVolumeNodeID() const { return QString::fromStdString(SourceVolumeNode ? SourceVolumeNode->GetID() : ""); }
@@ -453,6 +458,13 @@ void qMRMLSegmentEditorWidgetPrivate::selectFirstSegment() const
     firstSegmentID << QString(segmentIDs[0].c_str());
     this->SegmentsTableView->setSelectedSegmentIDs(firstSegmentID);
   }
+}
+
+//-----------------------------------------------------------------------------
+qSlicerLayoutManager* qMRMLSegmentEditorWidgetPrivate::layoutManager()
+{
+  qSlicerApplication* app = qSlicerApplication::application();
+  return app ? app->layoutManager() : nullptr;
 }
 
 //-----------------------------------------------------------------------------
@@ -1172,9 +1184,9 @@ void qMRMLSegmentEditorWidget::setMRMLScene(vtkMRMLScene* newScene)
   // Make connections that depend on the Slicer application
 
   // Observe layout manager (may not be available if running without main window)
-  if (qSlicerApplication::application()->layoutManager())
+  if (qMRMLSegmentEditorWidgetPrivate::layoutManager())
   {
-    QObject::connect(qSlicerApplication::application()->layoutManager(), SIGNAL(layoutChanged(int)), this, SLOT(onLayoutChanged(int)));
+    QObject::connect(qMRMLSegmentEditorWidgetPrivate::layoutManager(), SIGNAL(layoutChanged(int)), this, SLOT(onLayoutChanged(int)));
   }
 
   vtkMRMLInteractionNode* interactionNode = nullptr;
@@ -1636,7 +1648,7 @@ void qMRMLSegmentEditorWidget::showSourceVolumeInSliceViewers(bool forceShowInBa
   {
     return;
   }
-  qSlicerLayoutManager* layoutManager = qSlicerApplication::application()->layoutManager();
+  qSlicerLayoutManager* layoutManager = qMRMLSegmentEditorWidgetPrivate::layoutManager();
   if (!layoutManager)
   {
     // application is closing
@@ -1830,7 +1842,7 @@ void qMRMLSegmentEditorWidget::setupViewObservations()
   d->ObservedViewNodeIDs.clear();
 
   // Set up interactor observations
-  qSlicerLayoutManager* layoutManager = qSlicerApplication::application()->layoutManager();
+  qSlicerLayoutManager* layoutManager = qMRMLSegmentEditorWidgetPrivate::layoutManager();
   if (!layoutManager)
   {
     // application is closing
@@ -2448,7 +2460,7 @@ void qMRMLSegmentEditorWidget::onSelectSegmentShortcut()
 void qMRMLSegmentEditorWidget::hideLabelLayer()
 {
   Q_D(qMRMLSegmentEditorWidget);
-  qSlicerLayoutManager* layoutManager = qSlicerApplication::application()->layoutManager();
+  qSlicerLayoutManager* layoutManager = qMRMLSegmentEditorWidgetPrivate::layoutManager();
   if (!layoutManager)
   {
     // application is closing
@@ -2710,7 +2722,7 @@ void qMRMLSegmentEditorWidget::updateSliceRotateWarningButtonVisibility()
     return;
   }
 
-  qSlicerLayoutManager* layoutManager = qSlicerApplication::application()->layoutManager();
+  qSlicerLayoutManager* layoutManager = qMRMLSegmentEditorWidgetPrivate::layoutManager();
   if (!layoutManager)
   {
     // application is closing
@@ -2773,7 +2785,7 @@ void qMRMLSegmentEditorWidget::rotateSliceViewsToSegmentation()
     return;
   }
 
-  qSlicerLayoutManager* layoutManager = qSlicerApplication::application()->layoutManager();
+  qSlicerLayoutManager* layoutManager = qMRMLSegmentEditorWidgetPrivate::layoutManager();
   if (!layoutManager)
   {
     // application is closing
@@ -2996,7 +3008,7 @@ void qMRMLSegmentEditorWidget::resumeRender()
 //-----------------------------------------------------------------------------
 void qMRMLSegmentEditorWidget::setEffectCursor(qSlicerSegmentEditorAbstractEffect* effect)
 {
-  qSlicerLayoutManager* layoutManager = qSlicerApplication::application()->layoutManager();
+  qSlicerLayoutManager* layoutManager = qMRMLSegmentEditorWidgetPrivate::layoutManager();
   if (!layoutManager)
   {
     // application is closing
