@@ -42,6 +42,7 @@
 #include <vtkImageMathematics.h>
 #include <vtkImageReslice.h>
 #include <vtkMath.h>
+#include <vtkMatrix4x4.h>
 #include <vtkNew.h>
 #include <vtkObjectFactory.h>
 #include <vtkPlaneSource.h>
@@ -54,6 +55,8 @@
 
 // STD includes
 #include <algorithm>
+#include <cmath>
+#include <limits>
 
 //----------------------------------------------------------------------------
 const int vtkMRMLSliceLogic::SLICE_INDEX_ROTATED = -1;
@@ -1174,17 +1177,47 @@ void vtkMRMLSliceLogic::UpdateReconstructionSlab(vtkMRMLSliceLogic* sliceLogic, 
   }
 
   int slabNumberOfSlices = 1;
-  if (sliceNode->GetSlabReconstructionEnabled() //
-      && sliceSpacing > 0                       //
-      && sliceNode->GetSlabReconstructionThickness() > sliceSpacing)
+  double slabSliceSpacingFraction = 1.0;
+  const double slabThickness = sliceNode->GetSlabReconstructionThickness();
+  const double oversamplingFactor = sliceNode->GetSlabReconstructionOversamplingFactor();
+  const double* outputSpacing = reslice->GetOutputSpacing();
+  vtkMatrix4x4* xyToRAS = sliceNode->GetXYToRAS();
+  double xyToRASZAxis[3] = { xyToRAS->GetElement(0, 2), xyToRAS->GetElement(1, 2), xyToRAS->GetElement(2, 2) };
+  const double xyToRASZAxisScale = vtkMath::Norm(xyToRASZAxis);
+  const double physicalOutputZStep = outputSpacing[2] * xyToRASZAxisScale;
+
+  if (sliceNode->GetSlabReconstructionEnabled() && slabThickness > 0.0 && std::isfinite(slabThickness) && std::isfinite(sliceSpacing) && sliceSpacing > 0.0
+      && std::isfinite(oversamplingFactor) && oversamplingFactor > 0.0 && std::isfinite(physicalOutputZStep) && physicalOutputZStep > 0.0)
   {
-    slabNumberOfSlices = static_cast<int>(sliceNode->GetSlabReconstructionThickness() / sliceSpacing);
+    // Choose an odd sample count so that the center plane is always sampled.
+    const double targetSamplingInterval = sliceSpacing / oversamplingFactor;
+    if (std::isfinite(targetSamplingInterval) && targetSamplingInterval > 0.0)
+    {
+      const double sampleIntervals = std::ceil(slabThickness / targetSamplingInterval);
+      const double sampleCount = sampleIntervals + 1.0;
+      if (std::isfinite(sampleIntervals) && sampleCount <= static_cast<double>(std::numeric_limits<int>::max()))
+      {
+        slabNumberOfSlices = static_cast<int>(sampleCount);
+        if (slabNumberOfSlices % 2 == 0)
+        {
+          // The checked maximum int value is odd, so this increment is safe.
+          ++slabNumberOfSlices;
+        }
+
+        if (slabNumberOfSlices > 1)
+        {
+          slabSliceSpacingFraction = slabThickness / ((slabNumberOfSlices - 1) * physicalOutputZStep);
+          if (!std::isfinite(slabSliceSpacingFraction) || slabSliceSpacingFraction <= 0.0)
+          {
+            slabNumberOfSlices = 1;
+            slabSliceSpacingFraction = 1.0;
+          }
+        }
+      }
+    }
   }
   reslice->SetSlabNumberOfSlices(slabNumberOfSlices);
-
   reslice->SetSlabMode(sliceNode->GetSlabReconstructionType());
-
-  double slabSliceSpacingFraction = sliceSpacing / sliceNode->GetSlabReconstructionOversamplingFactor();
   reslice->SetSlabSliceSpacingFraction(slabSliceSpacingFraction);
 }
 
