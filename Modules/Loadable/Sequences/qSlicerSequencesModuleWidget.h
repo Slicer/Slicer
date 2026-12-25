@@ -87,8 +87,8 @@ protected slots:
   void recordingSamplingModeChanged(int index);
   void indexDisplayModeChanged(int index);
   void indexDisplayFormatChanged(const QString& format);
-  void onMRMLInputSequenceInputNodeModified(vtkObject* caller);
   void onActiveBrowserNodeModified(vtkObject* caller);
+  void onSynchronizedSequenceNodeModified(vtkObject* caller);
   void updateChart();
 
   void sequenceNodeNameEdited(int row, int column);
