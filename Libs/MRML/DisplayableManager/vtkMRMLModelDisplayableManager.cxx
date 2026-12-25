@@ -1414,9 +1414,13 @@ void vtkMRMLModelDisplayableManager::SetModelDisplayProperty(vtkMRMLDisplayableN
     // as the model's. It is important to consider the model's visibility, because the user will
     // still want to show/hide children regardless of application of display properties from the
     // hierarchy.
+    double opacity = hierarchyOpacity * displayNode->GetOpacity();
+    // A fully transparent model is not rendered at all: its invisible fragments would still
+    // use depth peeling layers and could drop other translucent geometry from the view.
     bool visible = hierarchyVisibility                                                         //
                    && modelDisplayNode->GetVisibility() && modelDisplayNode->GetVisibility3D() //
-                   && modelDisplayNode->IsDisplayableInView(this->GetMRMLViewNode()->GetID());
+                   && modelDisplayNode->IsDisplayableInView(this->GetMRMLViewNode()->GetID())  //
+                   && opacity > 0.0;
     prop->SetVisibility(visible);
     bool capVisible = visible                                       //
                       && modelDisplayNode->GetClipping()            //
@@ -1426,7 +1430,6 @@ void vtkMRMLModelDisplayableManager::SetModelDisplayProperty(vtkMRMLDisplayableN
     {
       capActor->SetVisibility(capVisible);
     }
-    double opacity = hierarchyOpacity * displayNode->GetOpacity();
 
     if (visible && actor)
     {
