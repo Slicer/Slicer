@@ -52,6 +52,12 @@
        </item>
        <item>
         <widget class="ctkCollapsibleButton" name="InputSection">
+         <property name="sizePolicy">
+          <sizepolicy hsizetype="Preferred" vsizetype="Preferred">
+           <horstretch>0</horstretch>
+           <verstretch>0</verstretch>
+          </sizepolicy>
+         </property>
          <property name="text">
           <string>Browsing</string>
          </property>
