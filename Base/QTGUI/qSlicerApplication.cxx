@@ -31,6 +31,7 @@
 #include <QSurfaceFormat>
 #include <QSysInfo>
 #include <QTextCodec>
+#include <QThread>
 #include <QVBoxLayout>
 
 #if defined(Q_OS_WIN32)
@@ -192,6 +193,23 @@ protected:
 
 namespace
 {
+
+// --------------------------------------------------------------------------
+// notify() runs on the thread that delivers the event. Widgets may only be
+// created on the GUI thread, so an error caught on another thread is shown
+// later from the GUI thread's event loop.
+void showApplicationErrorMessage(qSlicerApplication* app, const QString& errorMessage)
+{
+  auto showMessage = [app, errorMessage]() { QMessageBox::critical(app->mainWindow(), qSlicerApplication::tr("Application Error"), errorMessage); };
+  if (QThread::currentThread() == app->thread())
+  {
+    showMessage();
+  }
+  else
+  {
+    QMetaObject::invokeMethod(app, showMessage, Qt::QueuedConnection);
+  }
+}
 
 // --------------------------------------------------------------------------
 struct qSlicerScopedTerminalOutputSettings
@@ -624,7 +642,7 @@ bool qSlicerApplication::notify(QObject* receiver, QEvent* event)
     }
     else
     {
-      QMessageBox::critical(this->mainWindow(), tr("Application Error"), errorMessage);
+      showApplicationErrorMessage(this, errorMessage);
     }
   }
   catch (std::exception& exception)
@@ -643,7 +661,7 @@ bool qSlicerApplication::notify(QObject* receiver, QEvent* event)
     }
     else
     {
-      QMessageBox::critical(this->mainWindow(), tr("Application Error"), errorMessage);
+      showApplicationErrorMessage(this, errorMessage);
     }
   }
   return false;
