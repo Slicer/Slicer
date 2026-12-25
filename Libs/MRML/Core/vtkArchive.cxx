@@ -9,6 +9,7 @@ or http://www.slicer.org/copyright/copyright.txt for details.
 
 #include "vtkArchive.h"
 #include "vtkLoggingMacros.h"
+#include "vtksys/Encoding.hxx"
 #include "vtksys/Glob.hxx"
 #include "vtksys/SystemTools.hxx"
 
@@ -212,6 +213,28 @@ long copy_data(struct archive* ar, struct archive* aw)
   return r;
 }
 
+// --------------------------------------------------------------------------
+// File names are UTF-8 encoded. On Windows the narrow libarchive functions
+// interpret them in the active code page, so the wide versions are used there.
+int open_utf8_filename_for_reading(struct archive* a, const char* fileName, size_t blockSize)
+{
+#ifdef _WIN32
+  return archive_read_open_filename_w(a, vtksys::Encoding::ToWide(fileName).c_str(), blockSize);
+#else
+  return archive_read_open_filename(a, fileName, blockSize);
+#endif
+}
+
+// --------------------------------------------------------------------------
+int open_utf8_filename_for_writing(struct archive* a, const char* fileName)
+{
+#ifdef _WIN32
+  return archive_write_open_filename_w(a, vtksys::Encoding::ToWide(fileName).c_str());
+#else
+  return archive_write_open_filename(a, fileName);
+#endif
+}
+
 } // end of anonymous namespace
 
 //----------------------------------------------------------------------------
@@ -234,7 +257,7 @@ bool vtkArchive::ListArchive(const char* archiveFileName, std::vector<std::strin
   archive_read_support_filter_all(a);
   archive_read_support_format_all(a);
 
-  if (archive_read_open_filename(a, archiveFileName, 10240) != ARCHIVE_OK)
+  if (open_utf8_filename_for_reading(a, archiveFileName, 10240) != ARCHIVE_OK)
   {
     vtkArchiveTools::Error("Problem with archive_read_open_filename(): ", archive_error_string(a));
     return false;
@@ -267,7 +290,7 @@ bool vtkArchive::ExtractTar(const char* tarFileName, bool verbose, bool extract,
   archive_read_support_filter_all(a);
   archive_read_support_format_all(a);
   struct archive_entry* entry;
-  int r = archive_read_open_filename(a, tarFileName, 10240);
+  int r = open_utf8_filename_for_reading(a, tarFileName, 10240);
   if (r)
   {
     vtkArchiveTools::Error("Problem with archive_read_open_filename(): ", archive_error_string(a));
@@ -402,7 +425,7 @@ bool vtkArchive::Zip(const char* zipFileName, const char* directoryToZip)
     return false;
   }
 
-  if (archive_write_open_filename(zipArchive, zipFileName) != ARCHIVE_OK)
+  if (open_utf8_filename_for_writing(zipArchive, zipFileName) != ARCHIVE_OK)
   {
     vtkArchiveTools::Error("Zip: open output file:", archive_error_string(zipArchive));
     archive_write_free(zipArchive);
@@ -458,7 +481,7 @@ bool vtkArchive::Zip(const char* zipFileName, const char* directoryToZip)
     //
     // add the data for this entry
     //
-    FILE* fd = fopen(fileName, "rb");
+    FILE* fd = vtksys::SystemTools::Fopen(fileName, "rb");
     if (!fd)
     {
       vtkArchiveTools::Error("Zip: cannot open input file:", sit->c_str());
@@ -545,7 +568,7 @@ bool vtkArchive::UnZip(const char* zipFileName, const char* destinationDirectory
   archive_read_support_filter_all(zipArchive);
   archive_read_support_format_all(zipArchive);
   // Note: the 10240 is just a suggested block size
-  result = archive_read_open_filename(zipArchive, zipFileName, 10240);
+  result = open_utf8_filename_for_reading(zipArchive, zipFileName, 10240);
   if (result != ARCHIVE_OK)
   {
     vtkArchiveTools::Error("Unzip:", "Cannot open archive file");
