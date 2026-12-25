@@ -19,6 +19,7 @@
 #include <QCheckBox>
 #include <QDebug>
 #include <QListWidgetItem>
+#include <QSignalBlocker>
 #include <QtPlugin>
 
 // Slicer includes
@@ -83,6 +84,9 @@ public:
   void resetInteractiveCharting();
   void updateInteractiveCharting();
   void setAndObserveCrosshairNode();
+  void observeActiveBrowserNode(vtkMRMLSequenceBrowserNode* oldBrowserNode, vtkMRMLSequenceBrowserNode* newBrowserNode);
+  void clearSynchronizedSequenceNodesTable();
+  void updateSynchronizedSequenceNodesTableRowFromSequenceNode(int row, vtkMRMLSequenceNode* sequenceNode);
 
   qMRMLSequenceBrowserToolBar* toolBar();
 
@@ -165,6 +169,76 @@ vtkSlicerSequencesLogic* qSlicerSequencesModuleWidgetPrivate::logic() const
 {
   Q_Q(const qSlicerSequencesModuleWidget);
   return vtkSlicerSequencesLogic::SafeDownCast(q->logic());
+}
+
+//-----------------------------------------------------------------------------
+void qSlicerSequencesModuleWidgetPrivate::observeActiveBrowserNode(vtkMRMLSequenceBrowserNode* oldBrowserNode, vtkMRMLSequenceBrowserNode* newBrowserNode)
+{
+  Q_Q(qSlicerSequencesModuleWidget);
+  q->qvtkReconnect(oldBrowserNode, newBrowserNode, vtkCommand::ModifiedEvent, q, SLOT(onActiveBrowserNodeModified(vtkObject*)));
+}
+
+//-----------------------------------------------------------------------------
+void qSlicerSequencesModuleWidgetPrivate::clearSynchronizedSequenceNodesTable()
+{
+  Q_Q(qSlicerSequencesModuleWidget);
+  QTableWidget* tableWidget = this->tableWidget_SynchronizedSequenceNodes;
+
+  // Stop observing sequence nodes that are listed in the table
+  q->qvtkDisconnect(nullptr, vtkCommand::ModifiedEvent, q, SLOT(onSynchronizedSequenceNodeModified(vtkObject*)));
+
+  // Widgets of removed rows are deleted later, disconnect them so that they cannot modify the browser node
+  for (int row = 0; row < tableWidget->rowCount(); ++row)
+  {
+    for (int column = 0; column < SYNCH_NODES_NUMBER_OF_COLUMNS; ++column)
+    {
+      QWidget* cellWidget = tableWidget->cellWidget(row, column);
+      if (cellWidget)
+      {
+        cellWidget->disconnect(q);
+      }
+    }
+  }
+
+  QSignalBlocker tableSignalBlocker(tableWidget);
+  tableWidget->setRowCount(0); // clear() would not actually remove the rows
+}
+
+//-----------------------------------------------------------------------------
+void qSlicerSequencesModuleWidgetPrivate::updateSynchronizedSequenceNodesTableRowFromSequenceNode(int row, vtkMRMLSequenceNode* sequenceNode)
+{
+  // Update widgets that show properties of the sequence node (only if they are out of date)
+  QTableWidget* tableWidget = this->tableWidget_SynchronizedSequenceNodes;
+
+  // Changes that are made in the table here must not be mistaken for user edits
+  QSignalBlocker tableSignalBlocker(tableWidget);
+
+  const QString sequenceNodeName(sequenceNode->GetName());
+  QTableWidgetItem* nameItem = tableWidget->item(row, SYNCH_NODES_NAME_COLUMN);
+  if (nameItem && nameItem->text() != sequenceNodeName)
+  {
+    nameItem->setText(sequenceNodeName);
+  }
+
+  qMRMLNodeComboBox* proxyNodeComboBox = qobject_cast<qMRMLNodeComboBox*>(tableWidget->cellWidget(row, SYNCH_NODES_PROXY_COLUMN));
+  if (proxyNodeComboBox)
+  {
+    QSignalBlocker blocker(proxyNodeComboBox);
+    // Data node class is set when the first data node is added to the sequence
+    QStringList nodeTypes;
+    if (!sequenceNode->GetDataNodeClassName().empty())
+    {
+      nodeTypes << sequenceNode->GetDataNodeClassName().c_str();
+    }
+    else
+    {
+      nodeTypes = this->SupportedProxyNodeTypes;
+    }
+    if (proxyNodeComboBox->nodeTypes() != nodeTypes)
+    {
+      proxyNodeComboBox->setNodeTypes(nodeTypes);
+    }
+  }
 }
 
 //-----------------------------------------------------------------------------
@@ -380,6 +454,8 @@ void qSlicerSequencesModuleWidget::setup()
 
   d->tableWidget_SynchronizedSequenceNodes->setColumnWidth(SYNCH_NODES_NAME_COLUMN, 200);
   d->tableWidget_SynchronizedSequenceNodes->setColumnWidth(SYNCH_NODES_PROXY_COLUMN, 200);
+
+  connect(d->tableWidget_SynchronizedSequenceNodes, SIGNAL(cellChanged(int, int)), this, SLOT(sequenceNodeNameEdited(int, int)));
 }
 
 //-----------------------------------------------------------------------------
@@ -396,6 +472,8 @@ void qSlicerSequencesModuleWidget::enter()
     this->qvtkConnect(this->mrmlScene(), vtkMRMLScene::EndBatchProcessEvent, this, SLOT(onMRMLSceneEndBatchProcessEvent()));
     this->qvtkConnect(this->mrmlScene(), vtkMRMLScene::EndCloseEvent, this, SLOT(onMRMLSceneEndCloseEvent()));
     this->qvtkConnect(this->mrmlScene(), vtkMRMLScene::EndRestoreEvent, this, SLOT(onMRMLSceneEndRestoreEvent()));
+    // Observations are removed when exiting the module, add them again
+    d->observeActiveBrowserNode(nullptr, d->ActiveBrowserNode);
     this->setActiveSequenceNode(vtkMRMLSequenceNode::SafeDownCast(d->MRMLNodeComboBox_Sequence->currentNode()));
 
     if (!d->ModuleWindowInitialized)
@@ -436,6 +514,9 @@ void qSlicerSequencesModuleWidget::enter()
     {
       this->activeBrowserNodeChanged(d->MRMLNodeComboBox_ActiveBrowser->currentNode());
     }
+
+    // The GUI is not updated while the module is not active
+    this->updateWidgetFromMRML();
   }
   else
   {
@@ -456,6 +537,10 @@ void qSlicerSequencesModuleWidget::exit()
   // remove mrml scene observations, don't need to update the GUI while the
   // module is not showing
   this->qvtkDisconnectAll();
+
+  // The table is not updated while the module is not active. Empty it so that obsolete widgets
+  // cannot modify the browser node. It is populated again when the module is entered.
+  d->clearSynchronizedSequenceNodesTable();
 }
 
 //-----------------------------------------------------------------------------
@@ -632,10 +717,27 @@ void qSlicerSequencesModuleWidget::onActiveBrowserNodeModified(vtkObject* caller
 }
 
 //-----------------------------------------------------------------------------
-void qSlicerSequencesModuleWidget::onMRMLInputSequenceInputNodeModified(vtkObject* inputNode)
+void qSlicerSequencesModuleWidget::onSynchronizedSequenceNodeModified(vtkObject* caller)
 {
-  Q_UNUSED(inputNode);
-  this->updateWidgetFromMRML();
+  Q_D(qSlicerSequencesModuleWidget);
+  // Sequence nodes are modified very frequently (for example, during recording), so only update their row
+  vtkMRMLSequenceNode* sequenceNode = vtkMRMLSequenceNode::SafeDownCast(caller);
+  QTableWidget* tableWidget = d->tableWidget_SynchronizedSequenceNodes;
+  if (sequenceNode && sequenceNode->GetID())
+  {
+    const QString sequenceNodeID(sequenceNode->GetID());
+    for (int row = 0; row < tableWidget->rowCount(); ++row)
+    {
+      QWidget* proxyNodeComboBox = tableWidget->cellWidget(row, SYNCH_NODES_PROXY_COLUMN);
+      if (proxyNodeComboBox && proxyNodeComboBox->property("MRMLNodeID").toString() == sequenceNodeID)
+      {
+        d->updateSynchronizedSequenceNodesTableRowFromSequenceNode(row, sequenceNode);
+        return;
+      }
+    }
+  }
+  // Row is not found for the sequence node, update the entire table
+  this->refreshSynchronizedSequenceNodesTable();
 }
 
 // --------------------------------------------------------------------------
@@ -653,7 +755,7 @@ void qSlicerSequencesModuleWidget::setActiveBrowserNode(vtkMRMLSequenceBrowserNo
     return;
   }
 
-  this->qvtkReconnect(d->ActiveBrowserNode, browserNode, vtkCommand::ModifiedEvent, this, SLOT(onActiveBrowserNodeModified(vtkObject*)));
+  d->observeActiveBrowserNode(d->ActiveBrowserNode, browserNode);
 
   d->ActiveBrowserNode = browserNode;
 
@@ -683,9 +785,6 @@ void qSlicerSequencesModuleWidget::setMasterSequenceNode(vtkMRMLSequenceNode* se
   if (sequenceNode != d->ActiveBrowserNode->GetMasterSequenceNode())
   {
     bool oldModify = d->ActiveBrowserNode->StartModify();
-
-    // Reconnect the input node's Modified() event observer
-    this->qvtkReconnect(d->ActiveBrowserNode->GetMasterSequenceNode(), sequenceNode, vtkCommand::ModifiedEvent, this, SLOT(onMRMLInputSequenceInputNodeModified(vtkObject*)));
 
     char* sequenceNodeId = sequenceNode == nullptr ? nullptr : sequenceNode->GetID();
 
@@ -811,176 +910,168 @@ void qSlicerSequencesModuleWidget::refreshSynchronizedSequenceNodesTable()
 {
   Q_D(qSlicerSequencesModuleWidget);
 
-  if (d->ActiveBrowserNode != nullptr && //
-      (d->ActiveBrowserNode->GetRecordingActive() || d->ActiveBrowserNode->GetPlaybackActive()))
+  // This method is called very frequently (for example, during replay and recording). Creating widgets is slow,
+  // so rows are only recreated if the list of sequence nodes changes, otherwise only out-of-date widgets are updated.
+
+  std::vector<vtkMRMLSequenceNode*> syncedNodes;
+  vtkMRMLSequenceNode* masterSequenceNode = nullptr;
+  if (d->ActiveBrowserNode != nullptr)
   {
-    // this is an expensive operation, we cannot afford to do it while recording or replaying
-    // TODO: make this update method much more efficient
-    return;
+    masterSequenceNode = d->ActiveBrowserNode->GetMasterSequenceNode();
+    if (masterSequenceNode != nullptr)
+    {
+      d->ActiveBrowserNode->GetSynchronizedSequenceNodes(syncedNodes, true);
+    }
+  }
+  const int numberOfRows = static_cast<int>(syncedNodes.size());
+
+  QTableWidget* tableWidget = d->tableWidget_SynchronizedSequenceNodes;
+
+  // Changes that are made in the table here must not be mistaken for user edits
+  QSignalBlocker tableSignalBlocker(tableWidget);
+
+  // Check if the table already contains a row for each sequence node (in the same order)
+  bool rowsUpToDate = (tableWidget->rowCount() == numberOfRows);
+  for (int row = 0; row < numberOfRows && rowsUpToDate; ++row)
+  {
+    QWidget* proxyNodeComboBox = tableWidget->cellWidget(row, SYNCH_NODES_PROXY_COLUMN);
+    if (!proxyNodeComboBox || proxyNodeComboBox->property("MRMLNodeID").toString() != QString(syncedNodes[row]->GetID()))
+    {
+      rowsUpToDate = false;
+    }
   }
 
-  // Clear the table
-  for (int row = 0; row < d->tableWidget_SynchronizedSequenceNodes->rowCount(); row++)
+  if (!rowsUpToDate)
   {
-    QCheckBox* playbackCheckbox = dynamic_cast<QCheckBox*>(d->tableWidget_SynchronizedSequenceNodes->cellWidget(row, SYNCH_NODES_PLAYBACK_COLUMN));
+    // Recreate all the rows. Widgets are only created and connected here, their content is set below.
+    d->clearSynchronizedSequenceNodesTable();
+    tableWidget->setRowCount(numberOfRows);
+    for (int row = 0; row < numberOfRows; ++row)
+    {
+      const QString sequenceNodeID(syncedNodes[row]->GetID());
+
+      tableWidget->setVerticalHeaderItem(row, new QTableWidgetItem());
+      tableWidget->setItem(row, SYNCH_NODES_NAME_COLUMN, new QTableWidgetItem());
+
+      qMRMLNodeComboBox* proxyNodeComboBox = new qMRMLNodeComboBox();
+      proxyNodeComboBox->setAddEnabled(false);
+      proxyNodeComboBox->setNoneEnabled(true);
+      proxyNodeComboBox->setRemoveEnabled(true);
+      proxyNodeComboBox->setRenameEnabled(true);
+      proxyNodeComboBox->setShowChildNodeTypes(false); // all supported node types are explicitly listed
+      proxyNodeComboBox->setShowHidden(true);          // display nodes are hidden by default
+      proxyNodeComboBox->setProperty("MRMLNodeID", sequenceNodeID);
+      tableWidget->setCellWidget(row, SYNCH_NODES_PROXY_COLUMN, proxyNodeComboBox);
+      connect(proxyNodeComboBox, SIGNAL(currentNodeChanged(vtkMRMLNode*)), this, SLOT(onProxyNodeChanged(vtkMRMLNode*)));
+
+      QCheckBox* playbackCheckbox = new QCheckBox(tableWidget);
+      playbackCheckbox->setToolTip(tr("Include this node in synchronized playback"));
+      playbackCheckbox->setProperty("MRMLNodeID", sequenceNodeID);
+      tableWidget->setCellWidget(row, SYNCH_NODES_PLAYBACK_COLUMN, playbackCheckbox);
+
+      QCheckBox* recordingCheckbox = new QCheckBox(tableWidget);
+      recordingCheckbox->setToolTip(tr("Include this node in synchronized recording"));
+      recordingCheckbox->setProperty("MRMLNodeID", sequenceNodeID);
+      tableWidget->setCellWidget(row, SYNCH_NODES_RECORDING_COLUMN, recordingCheckbox);
+
+      QCheckBox* overwriteProxyNameCheckbox = new QCheckBox(tableWidget);
+      overwriteProxyNameCheckbox->setToolTip(tr("Overwrite the associated node's name during playback"));
+      overwriteProxyNameCheckbox->setProperty("MRMLNodeID", sequenceNodeID);
+      tableWidget->setCellWidget(row, SYNCH_NODES_OVERWRITE_PROXY_NAME_COLUMN, overwriteProxyNameCheckbox);
+
+      QCheckBox* saveChangesCheckbox = new QCheckBox(tableWidget);
+      saveChangesCheckbox->setToolTip(tr("Save changes to the node into the sequence"));
+      saveChangesCheckbox->setProperty("MRMLNodeID", sequenceNodeID);
+      tableWidget->setCellWidget(row, SYNCH_NODES_SAVE_CHANGES_COLUMN, saveChangesCheckbox);
+
 #if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
-    disconnect(playbackCheckbox, &QCheckBox::checkStateChanged, this, &qSlicerSequencesModuleWidget::synchronizedSequenceNodePlaybackStateChanged);
+      connect(playbackCheckbox,
+              &QCheckBox::checkStateChanged, //
+              this,
+              &qSlicerSequencesModuleWidget::synchronizedSequenceNodePlaybackStateChanged);
+      connect(recordingCheckbox,
+              &QCheckBox::checkStateChanged, //
+              this,
+              &qSlicerSequencesModuleWidget::synchronizedSequenceNodeRecordingStateChanged);
+      connect(overwriteProxyNameCheckbox,
+              &QCheckBox::checkStateChanged, //
+              this,
+              &qSlicerSequencesModuleWidget::synchronizedSequenceNodeOverwriteProxyNameStateChanged);
+      connect(saveChangesCheckbox,
+              &QCheckBox::checkStateChanged, //
+              this,
+              &qSlicerSequencesModuleWidget::synchronizedSequenceNodeSaveChangesStateChanged);
 #else
-    disconnect(playbackCheckbox, SIGNAL(stateChanged(int)), this, SLOT(synchronizedSequenceNodePlaybackStateChanged(int)));
+      connect(playbackCheckbox, SIGNAL(stateChanged(int)), this, SLOT(synchronizedSequenceNodePlaybackStateChanged(int)));
+      connect(recordingCheckbox, SIGNAL(stateChanged(int)), this, SLOT(synchronizedSequenceNodeRecordingStateChanged(int)));
+      connect(overwriteProxyNameCheckbox, SIGNAL(stateChanged(int)), this, SLOT(synchronizedSequenceNodeOverwriteProxyNameStateChanged(int)));
+      connect(saveChangesCheckbox, SIGNAL(stateChanged(int)), this, SLOT(synchronizedSequenceNodeSaveChangesStateChanged(int)));
 #endif
-    QCheckBox* recordingCheckbox = dynamic_cast<QCheckBox*>(d->tableWidget_SynchronizedSequenceNodes->cellWidget(row, SYNCH_NODES_RECORDING_COLUMN));
-#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
-    disconnect(recordingCheckbox, &QCheckBox::checkStateChanged, this, &qSlicerSequencesModuleWidget::synchronizedSequenceNodeRecordingStateChanged);
-#else
-    disconnect(recordingCheckbox, SIGNAL(stateChanged(int)), this, SLOT(synchronizedSequenceNodeRecordingStateChanged(int)));
-#endif
-    QCheckBox* overwriteProxyNameCheckbox = dynamic_cast<QCheckBox*>(d->tableWidget_SynchronizedSequenceNodes->cellWidget(row, SYNCH_NODES_OVERWRITE_PROXY_NAME_COLUMN));
-#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
-    disconnect(overwriteProxyNameCheckbox, //
-               &QCheckBox::checkStateChanged,
-               this,
-               &qSlicerSequencesModuleWidget::synchronizedSequenceNodeOverwriteProxyNameStateChanged);
-#else
-    disconnect(overwriteProxyNameCheckbox, SIGNAL(stateChanged(int)), this, SLOT(synchronizedSequenceNodeOverwriteProxyNameStateChanged(int)));
-#endif
-    QCheckBox* saveChangesCheckbox = dynamic_cast<QCheckBox*>(d->tableWidget_SynchronizedSequenceNodes->cellWidget(row, SYNCH_NODES_SAVE_CHANGES_COLUMN));
-#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
-    disconnect(saveChangesCheckbox, &QCheckBox::checkStateChanged, this, &qSlicerSequencesModuleWidget::synchronizedSequenceNodeSaveChangesStateChanged);
-#else
-    disconnect(saveChangesCheckbox, SIGNAL(stateChanged(int)), this, SLOT(synchronizedSequenceNodeSaveChangesStateChanged(int)));
-#endif
-    qMRMLNodeComboBox* proxyNodeComboBox = dynamic_cast<qMRMLNodeComboBox*>(d->tableWidget_SynchronizedSequenceNodes->cellWidget(row, SYNCH_NODES_PROXY_COLUMN));
-    disconnect(proxyNodeComboBox, SIGNAL(currentNodeChanged(vtkMRMLNode*)), this, SLOT(onProxyNodeChanged(vtkMRMLNode*)));
+    }
   }
 
-  if (d->ActiveBrowserNode == nullptr)
+  // Update content of the rows (only widgets that are out of date)
+  for (int row = 0; row < numberOfRows; ++row)
   {
-    d->tableWidget_SynchronizedSequenceNodes->setRowCount(0); // clear() would not actually remove the rows
-    return;
+    vtkMRMLSequenceNode* syncedNode = syncedNodes[row];
+
+    // Observe the sequence node, because the browser node does not report all changes (for example, renaming).
+    // It has no effect if the node is already observed.
+    this->qvtkConnect(syncedNode, vtkCommand::ModifiedEvent, this, SLOT(onSynchronizedSequenceNodeModified(vtkObject*)));
+
+    const bool isMaster = (syncedNode == masterSequenceNode);
+    const QString headerText = isMaster ? tr("M") : QString::number(row);
+    QTableWidgetItem* verticalHeaderItem = tableWidget->verticalHeaderItem(row);
+    if (verticalHeaderItem && verticalHeaderItem->text() != headerText)
+    {
+      verticalHeaderItem->setText(headerText);
+      verticalHeaderItem->setToolTip(isMaster ? tr("Master sequence") : tr("Synchronized sequence"));
+    }
+
+    // Sequence node name and proxy node types
+    d->updateSynchronizedSequenceNodesTableRowFromSequenceNode(row, syncedNode);
+
+    qMRMLNodeComboBox* proxyNodeComboBox = qobject_cast<qMRMLNodeComboBox*>(tableWidget->cellWidget(row, SYNCH_NODES_PROXY_COLUMN));
+    if (proxyNodeComboBox)
+    {
+      QSignalBlocker blocker(proxyNodeComboBox);
+      if (proxyNodeComboBox->mrmlScene() != this->mrmlScene())
+      {
+        proxyNodeComboBox->setMRMLScene(this->mrmlScene());
+      }
+      vtkMRMLNode* proxyNode = d->ActiveBrowserNode->GetProxyNode(syncedNode);
+      if (proxyNodeComboBox->currentNode() != proxyNode)
+      {
+        proxyNodeComboBox->setCurrentNode(proxyNode);
+      }
+    }
+
+    // QCheckBox::setChecked does not do anything if the state is not changed
+    QCheckBox* playbackCheckbox = qobject_cast<QCheckBox*>(tableWidget->cellWidget(row, SYNCH_NODES_PLAYBACK_COLUMN));
+    if (playbackCheckbox)
+    {
+      QSignalBlocker blocker(playbackCheckbox);
+      playbackCheckbox->setChecked(d->ActiveBrowserNode->GetPlayback(syncedNode));
+    }
+    QCheckBox* recordingCheckbox = qobject_cast<QCheckBox*>(tableWidget->cellWidget(row, SYNCH_NODES_RECORDING_COLUMN));
+    if (recordingCheckbox)
+    {
+      QSignalBlocker blocker(recordingCheckbox);
+      recordingCheckbox->setChecked(d->ActiveBrowserNode->GetRecording(syncedNode));
+    }
+    QCheckBox* overwriteProxyNameCheckbox = qobject_cast<QCheckBox*>(tableWidget->cellWidget(row, SYNCH_NODES_OVERWRITE_PROXY_NAME_COLUMN));
+    if (overwriteProxyNameCheckbox)
+    {
+      QSignalBlocker blocker(overwriteProxyNameCheckbox);
+      overwriteProxyNameCheckbox->setChecked(d->ActiveBrowserNode->GetOverwriteProxyName(syncedNode));
+    }
+    QCheckBox* saveChangesCheckbox = qobject_cast<QCheckBox*>(tableWidget->cellWidget(row, SYNCH_NODES_SAVE_CHANGES_COLUMN));
+    if (saveChangesCheckbox)
+    {
+      QSignalBlocker blocker(saveChangesCheckbox);
+      saveChangesCheckbox->setChecked(d->ActiveBrowserNode->GetSaveChanges(syncedNode));
+    }
   }
-  // A valid active browser node is selected
-  vtkMRMLSequenceNode* sequenceNode = d->ActiveBrowserNode->GetMasterSequenceNode();
-  if (sequenceNode == nullptr)
-  {
-    d->tableWidget_SynchronizedSequenceNodes->setRowCount(0); // clear() would not actually remove the rows
-    return;
-  }
-
-  disconnect(d->tableWidget_SynchronizedSequenceNodes, SIGNAL(cellChanged(int, int)), this, SLOT(sequenceNodeNameEdited(int, int)));
-
-  vtkNew<vtkCollection> syncedNodes;
-  d->ActiveBrowserNode->GetSynchronizedSequenceNodes(syncedNodes.GetPointer(), true);
-  d->tableWidget_SynchronizedSequenceNodes->setRowCount(syncedNodes->GetNumberOfItems()); // +1 because we add the master as well
-
-  // Create line for the compatible nodes
-  for (int i = 0; i < syncedNodes->GetNumberOfItems(); ++i)
-  {
-    vtkMRMLSequenceNode* syncedNode = vtkMRMLSequenceNode::SafeDownCast(syncedNodes->GetItemAsObject(i));
-    if (!syncedNode)
-    {
-      continue;
-    }
-
-    QTableWidgetItem* verticalHeaderItem = new QTableWidgetItem();
-    if (!strcmp(syncedNode->GetID(), d->ActiveBrowserNode->GetMasterSequenceNode()->GetID()))
-    {
-      verticalHeaderItem->setText(tr("M"));
-      verticalHeaderItem->setToolTip(tr("Master sequence"));
-    }
-    else
-    {
-      verticalHeaderItem->setText(QString::number(i));
-      verticalHeaderItem->setToolTip(tr("Synchronized sequence"));
-    }
-    d->tableWidget_SynchronizedSequenceNodes->setVerticalHeaderItem(i, verticalHeaderItem);
-
-    // Create checkboxes
-    QCheckBox* playbackCheckbox = new QCheckBox(d->tableWidget_SynchronizedSequenceNodes);
-    playbackCheckbox->setToolTip(tr("Include this node in synchronized playback"));
-    playbackCheckbox->setProperty("MRMLNodeID", QString(syncedNode->GetID()));
-
-    QCheckBox* overwriteProxyNameCheckbox = new QCheckBox(d->tableWidget_SynchronizedSequenceNodes);
-    overwriteProxyNameCheckbox->setToolTip(tr("Overwrite the associated node's name during playback"));
-    overwriteProxyNameCheckbox->setProperty("MRMLNodeID", QString(syncedNode->GetID()));
-
-    QCheckBox* saveChangesCheckbox = new QCheckBox(d->tableWidget_SynchronizedSequenceNodes);
-    saveChangesCheckbox->setToolTip(tr("Save changes to the node into the sequence"));
-    saveChangesCheckbox->setProperty("MRMLNodeID", QString(syncedNode->GetID()));
-
-    QCheckBox* recordingCheckbox = new QCheckBox(d->tableWidget_SynchronizedSequenceNodes);
-    recordingCheckbox->setToolTip(tr("Include this node in synchronized recording"));
-    recordingCheckbox->setProperty("MRMLNodeID", QString(syncedNode->GetID()));
-
-    // Set previous checked state of the checkbox
-    bool playbackChecked = d->ActiveBrowserNode->GetPlayback(syncedNode);
-    playbackCheckbox->setChecked(playbackChecked);
-
-    bool overwriteProxyNameChecked = d->ActiveBrowserNode->GetOverwriteProxyName(syncedNode);
-    overwriteProxyNameCheckbox->setChecked(overwriteProxyNameChecked);
-
-    bool saveChangesChecked = d->ActiveBrowserNode->GetSaveChanges(syncedNode);
-    saveChangesCheckbox->setChecked(saveChangesChecked);
-
-    bool recordingChecked = d->ActiveBrowserNode->GetRecording(syncedNode);
-    recordingCheckbox->setChecked(recordingChecked);
-
-#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
-    connect(playbackCheckbox,
-            &QCheckBox::checkStateChanged, //
-            this,
-            &qSlicerSequencesModuleWidget::synchronizedSequenceNodePlaybackStateChanged);
-    connect(overwriteProxyNameCheckbox,
-            &QCheckBox::checkStateChanged, //
-            this,
-            &qSlicerSequencesModuleWidget::synchronizedSequenceNodeOverwriteProxyNameStateChanged);
-    connect(saveChangesCheckbox,
-            &QCheckBox::checkStateChanged, //
-            this,
-            &qSlicerSequencesModuleWidget::synchronizedSequenceNodeSaveChangesStateChanged);
-    connect(recordingCheckbox,
-            &QCheckBox::checkStateChanged, //
-            this,
-            &qSlicerSequencesModuleWidget::synchronizedSequenceNodeRecordingStateChanged);
-#else
-    connect(playbackCheckbox, SIGNAL(stateChanged(int)), this, SLOT(synchronizedSequenceNodePlaybackStateChanged(int)));
-    connect(overwriteProxyNameCheckbox, SIGNAL(stateChanged(int)), this, SLOT(synchronizedSequenceNodeOverwriteProxyNameStateChanged(int)));
-    connect(saveChangesCheckbox, SIGNAL(stateChanged(int)), this, SLOT(synchronizedSequenceNodeSaveChangesStateChanged(int)));
-    connect(recordingCheckbox, SIGNAL(stateChanged(int)), this, SLOT(synchronizedSequenceNodeRecordingStateChanged(int)));
-#endif
-
-    d->tableWidget_SynchronizedSequenceNodes->setCellWidget(i, SYNCH_NODES_PLAYBACK_COLUMN, playbackCheckbox);
-    d->tableWidget_SynchronizedSequenceNodes->setCellWidget(i, SYNCH_NODES_RECORDING_COLUMN, recordingCheckbox);
-    d->tableWidget_SynchronizedSequenceNodes->setCellWidget(i, SYNCH_NODES_OVERWRITE_PROXY_NAME_COLUMN, overwriteProxyNameCheckbox);
-    d->tableWidget_SynchronizedSequenceNodes->setCellWidget(i, SYNCH_NODES_SAVE_CHANGES_COLUMN, saveChangesCheckbox);
-
-    QTableWidgetItem* nameItem = new QTableWidgetItem(QString(syncedNode->GetName()));
-    d->tableWidget_SynchronizedSequenceNodes->setItem(i, SYNCH_NODES_NAME_COLUMN, nameItem);
-
-    vtkMRMLNode* proxyNode = d->ActiveBrowserNode->GetProxyNode(syncedNode);
-    qMRMLNodeComboBox* proxyNodeComboBox = new qMRMLNodeComboBox();
-    if (!syncedNode->GetDataNodeClassName().empty())
-    {
-      proxyNodeComboBox->setNodeTypes(QStringList() << syncedNode->GetDataNodeClassName().c_str());
-    }
-    else
-    {
-      proxyNodeComboBox->setNodeTypes(d->SupportedProxyNodeTypes);
-    }
-    proxyNodeComboBox->setAddEnabled(false);
-    proxyNodeComboBox->setNoneEnabled(true);
-    proxyNodeComboBox->setRemoveEnabled(true);
-    proxyNodeComboBox->setRenameEnabled(true);
-    proxyNodeComboBox->setShowChildNodeTypes(false); // all supported node types are explicitly listed
-    proxyNodeComboBox->setShowHidden(true);          // display nodes are hidden by default
-    proxyNodeComboBox->setMRMLScene(this->mrmlScene());
-    proxyNodeComboBox->setCurrentNode(proxyNode);
-    proxyNodeComboBox->setProperty("MRMLNodeID", QString(syncedNode->GetID()));
-    d->tableWidget_SynchronizedSequenceNodes->setCellWidget(i, SYNCH_NODES_PROXY_COLUMN, proxyNodeComboBox);
-
-    connect(proxyNodeComboBox, SIGNAL(currentNodeChanged(vtkMRMLNode*)), this, SLOT(onProxyNodeChanged(vtkMRMLNode*)));
-  }
-
-  connect(d->tableWidget_SynchronizedSequenceNodes, SIGNAL(cellChanged(int, int)), this, SLOT(sequenceNodeNameEdited(int, int)));
 }
 
 //-----------------------------------------------------------------------------
@@ -990,7 +1081,7 @@ void qSlicerSequencesModuleWidget::sequenceNodeNameEdited(int row, int column)
 
   if (d->ActiveBrowserNode == nullptr)
   {
-    qCritical() << "qSlicerSequencesModuleWidget::synchronizedSequenceNodePlaybackStateChanged: Invalid activeBrowserNode";
+    qCritical() << "qSlicerSequencesModuleWidget::sequenceNodeNameEdited: Invalid activeBrowserNode";
     return;
   }
   if (column != SYNCH_NODES_NAME_COLUMN)
@@ -1003,6 +1094,11 @@ void qSlicerSequencesModuleWidget::sequenceNodeNameEdited(int row, int column)
   QWidget* proxyNodeComboBox = d->tableWidget_SynchronizedSequenceNodes->cellWidget(row, SYNCH_NODES_PROXY_COLUMN);
   std::string synchronizedNodeID = proxyNodeComboBox->property("MRMLNodeID").toString().toStdString().c_str();
   vtkMRMLSequenceNode* synchronizedNode = vtkMRMLSequenceNode::SafeDownCast(this->mrmlScene()->GetNodeByID(synchronizedNodeID));
+  if (!synchronizedNode)
+  {
+    // The sequence node is not in the scene anymore
+    return;
+  }
 
   synchronizedNode->SetName(newSequenceNodeName.c_str());
 }
@@ -1119,7 +1215,12 @@ void qSlicerSequencesModuleWidget::onProxyNodeChanged(vtkMRMLNode* newProxyNode)
 
   std::string synchronizedNodeID = senderComboBox->property("MRMLNodeID").toString().toStdString().c_str();
   vtkMRMLSequenceNode* synchronizedNode = vtkMRMLSequenceNode::SafeDownCast(this->mrmlScene()->GetNodeByID(synchronizedNodeID));
-  if (synchronizedNode && d->ActiveBrowserNode->GetProxyNode(synchronizedNode) == newProxyNode)
+  if (!synchronizedNode)
+  {
+    // The sequence node is not in the scene anymore (adding the proxy node would create a new sequence node)
+    return;
+  }
+  if (d->ActiveBrowserNode->GetProxyNode(synchronizedNode) == newProxyNode)
   {
     // The proxy node is not changed. The signal may be emitted when the proxy node is just renamed (for example,
     // when the index value is appended to its name as the browser steps through the items), and renaming the
