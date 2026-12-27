@@ -130,4 +130,8 @@ class TwoCLIsInParallelTestTest(ScriptedLoadableModuleTest):
         logic.runModule2()
         self.assertTrue(logic.success)
 
+        # Module 1 was started in the background and it is usually still running at this point.
+        # We intentionally do not wait for it: the application quits when the test is finished,
+        # which tests that the application exits cleanly while a module is still running.
+
         self.delayDisplay("Two CLIs in parallel test passed !")

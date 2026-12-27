@@ -19,6 +19,7 @@
 ==============================================================================*/
 
 // Qt includes
+#include <QElapsedTimer>
 #include <QPushButton>
 #include <QTemporaryFile>
 #include <QTimer>
@@ -46,12 +47,12 @@ namespace
 //-----------------------------------------------------------------------------
 qSlicerCLIModule* CLIModule;
 QString ErrorString;
+bool QuitWhenCompleted = false;
 
 //-----------------------------------------------------------------------------
-void runCli(void* data)
+void runCliTests()
 {
   Q_ASSERT(CLIModule);
-  Q_UNUSED(data);
 
   QTemporaryFile outputFile("qSlicerCLIModuleTest1-outputFile-XXXXXX");
   if (!outputFile.open())
@@ -93,6 +94,58 @@ void runCli(void* data)
   }
 
   outputFile.close();
+
+  // Cancel the module while it is running.
+  // The module is executed in-process (it was loaded by qSlicerCLILoadableModuleFactory), in the processing thread.
+  // It stops when it notices the abort request, and then the status of the node must be Cancelled.
+  vtkMRMLCommandLineModuleNode* cancelledNode = CLIModule->cliModuleLogic()->CreateNodeInScene();
+  cancelledNode->SetParameterAsInt("InputValue1", inputValue1);
+  cancelledNode->SetParameterAsInt("InputValue2", inputValue2);
+  cancelledNode->SetParameterAsString("OperationType", "Addition");
+  cancelledNode->SetParameterAsString("OutputFile", outputFile.fileName().toStdString());
+  // The execution would take 10 minutes
+  cancelledNode->SetParameterAsInt("ProgressSteps", 6000);
+  cancelledNode->SetParameterAsInt("ProgressStepDelayMs", 100);
+  CLIModule->cliModuleLogic()->Apply(cancelledNode);
+  QElapsedTimer timer;
+  timer.start();
+  while (cancelledNode->GetStatus() != vtkMRMLCommandLineModuleNode::Running)
+  {
+    if (timer.elapsed() > 30000)
+    {
+      ErrorString = "The module has not been started";
+      cancelledNode->Cancel();
+      return;
+    }
+    QCoreApplication::processEvents();
+  }
+  cancelledNode->Cancel();
+  timer.start();
+  while (cancelledNode->IsBusy())
+  {
+    if (timer.elapsed() > 30000)
+    {
+      ErrorString = "The module has not been cancelled";
+      return;
+    }
+    QCoreApplication::processEvents();
+  }
+  if (cancelledNode->GetStatus() != vtkMRMLCommandLineModuleNode::Cancelled)
+  {
+    ErrorString = QString("Status of the cancelled module is %1 instead of Cancelled").arg(cancelledNode->GetStatusString());
+    return;
+  }
+}
+
+//-----------------------------------------------------------------------------
+void runCli(void* data)
+{
+  Q_UNUSED(data);
+  runCliTests();
+  if (QuitWhenCompleted)
+  {
+    QCoreApplication::quit();
+  }
 }
 
 } // end anonymous namespace
@@ -190,7 +243,8 @@ int qSlicerCLIModuleTest1(int argc, char* argv[])
   bool checkResult = false;
   if (argc < 2 || QString(argv[1]) != "-I")
   {
-    QTimer::singleShot(500, &app, SLOT(quit()));
+    // The application quits when the tests are completed
+    QuitWhenCompleted = true;
     checkResult = true;
   }
 

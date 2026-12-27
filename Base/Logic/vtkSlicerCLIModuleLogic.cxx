@@ -12,7 +12,7 @@
 
 #include "vtkSlicerCLIModuleLogic.h"
 
-#include "vtkSlicerTask.h"
+#include "vtkSlicerCLIExecution.h"
 
 // SlicerExecutionModel includes
 #include <ModuleDescription.h>
@@ -39,19 +39,16 @@
 #include <vtkStringArray.h>
 #include <vtksys/SystemTools.hxx>
 
-// ITK includes
-#include <itkMacro.h> // For itk::ExceptionObject
-
 // ITKSYS includes
-#include <itksys/Process.h>
 #include <itksys/SystemTools.hxx>
-#include <itksys/RegularExpression.hxx>
 
 // STL includes
 #include <algorithm>
 #include <cassert>
 #include <ctime>
 #include <iostream>
+#include <list>
+#include <memory>
 #include <mutex>
 #include <random>
 #include <set>
@@ -75,11 +72,6 @@ struct DigitsToCharacters
 
     return in;
   }
-};
-
-typedef std::pair<vtkSlicerCLIModuleLogic*, vtkMRMLCommandLineModuleNode*> LogicNodePair;
-class MRMLIDMap : public std::map<std::string, std::string>
-{
 };
 
 //---------------------------------------------------------------------------
@@ -184,8 +176,32 @@ public:
 
   std::default_random_engine RandomGenerator;
 
-  std::mutex ProcessesKillLock;
-  std::vector<itksysProcess*> Processes;
+  /// Executions of this logic that are not finished yet. It is only used in the main thread.
+  /// An execution that will not be run is removed immediately, a running execution is removed
+  /// when it is finished in the main thread.
+  std::vector<vtkSmartPointer<vtkSlicerCLIExecution>> Executions;
+
+  /// The execution is finished or it will not be run.
+  void RemoveExecution(vtkSlicerCLIExecution* execution)
+  {
+    this->Executions.erase(std::remove(this->Executions.begin(), this->Executions.end(), execution), this->Executions.end());
+
+    // A node that is not in the scene of the logic is only observed while it has executions
+    vtkSlicerCLIModuleLogic* logic = execution->GetLogic();
+    vtkMRMLCommandLineModuleNode* node = execution->GetNode();
+    if (!logic || !node || (node->GetScene() && node->GetScene() == logic->GetMRMLScene()))
+    {
+      return;
+    }
+    for (vtkSlicerCLIExecution* otherExecution : this->Executions)
+    {
+      if (otherExecution->GetNode() == node)
+      {
+        return;
+      }
+    }
+    logic->GetMRMLNodesObserverManager()->RemoveObjectEvents(node);
+  }
 
   typedef std::vector<std::pair<vtkMTimeType, vtkMRMLCommandLineModuleNode*>> RequestType;
   struct FindRequest
@@ -299,6 +315,32 @@ vtkSlicerCLIModuleLogic::vtkSlicerCLIModuleLogic()
 //----------------------------------------------------------------------------
 vtkSlicerCLIModuleLogic::~vtkSlicerCLIModuleLogic()
 {
+  // Executions use this object (in the processing thread), therefore they must be stopped before anything is destroyed.
+  // Executable modules are killed by the thread that runs them, in-process modules are expected to stop
+  // when they notice the request. After this, this object is only used in the current thread.
+  std::vector<vtkSmartPointer<vtkSlicerCLIExecution>> executions;
+  executions.swap(this->Internal->Executions);
+  std::vector<vtkSlicerCLIExecution*> notStartedExecutions;
+  for (vtkSlicerCLIExecution* execution : executions)
+  {
+    if (execution->Cancel(/*wait=*/false))
+    {
+      notStartedExecutions.push_back(execution);
+    }
+  }
+  for (vtkSlicerCLIExecution* execution : executions)
+  {
+    execution->Cancel(/*wait=*/true);
+    // Tell the callbacks that are called later in the main thread that the logic is not available anymore
+    execution->SetLogic(nullptr);
+  }
+  for (vtkSlicerCLIExecution* execution : notStartedExecutions)
+  {
+    execution->GetNode()->SetStatus(vtkMRMLCommandLineModuleNode::Cancelled);
+  }
+  // Nodes may still have this callback as observer
+  this->Internal->RescheduleCallback->SetCLIModuleLogic(nullptr);
+
   this->RemoveObserver(this->Internal->OneShotCallbackCallback);
 
   delete this->Internal;
@@ -431,7 +473,7 @@ int vtkSlicerCLIModuleLogic::GetRedirectModuleStreams() const
 }
 
 //----------------------------------------------------------------------------
-std::string vtkSlicerCLIModuleLogic::ConstructTemporarySceneFileName(vtkMRMLScene* scene)
+std::string vtkSlicerCLIModuleLogic::ConstructTemporarySceneFileName(vtkMRMLScene* scene, const std::string& executionTag /*=""*/)
 {
   std::string fname;
   std::ostringstream fnameString;
@@ -469,7 +511,8 @@ std::string vtkSlicerCLIModuleLogic::ConstructTemporarySceneFileName(vtkMRMLScen
   {
     temporaryDirectory = appLogic->GetTemporaryPath();
   }
-  fname = temporaryDirectory + "/" + pid + "_" + fname + ".mrml";
+  // The scene pointer may be reused by a later execution, therefore the execution tag is included, too
+  fname = temporaryDirectory + "/" + pid + "_" + (executionTag.empty() ? std::string() : executionTag + "_") + fname + ".mrml";
 
   return fname;
 }
@@ -479,7 +522,8 @@ std::string vtkSlicerCLIModuleLogic::ConstructTemporaryFileName(const std::strin
                                                                 const std::string& type,
                                                                 const std::string& name,
                                                                 const std::vector<std::string>& extensions,
-                                                                CommandLineModuleType commandType)
+                                                                CommandLineModuleType commandType,
+                                                                const std::string& executionTag /*=""*/)
 {
   std::string fname = name;
   std::string pid;
@@ -501,14 +545,9 @@ std::string vtkSlicerCLIModuleLogic::ConstructTemporaryFileName(const std::strin
   // The filename will point to the Temporary directory defined for
   // Slicer. The filename will be unique to the process (multiple
   // running instances of slicer will not collide).  The filename
-  // will be unique to the node in the process (the same node will be
-  // encoded to the same filename every time within that running
-  // instance of Slicer).  This last point is an optimization to
-  // minimize the number of times a file is written when running a
-  // module.  However, if we change the execution model such that more
-  // than one module can run at the same time within the same Slicer
-  // process, then this encoding will need to be changed to be unique
-  // per module execution.
+  // will be unique to the node and to the execution in the process
+  // (see executionTag), because input files of an execution are written
+  // while previous executions may be still running.
   //
 
   // Encode process id into a string.  To avoid confusing the
@@ -533,7 +572,9 @@ std::string vtkSlicerCLIModuleLogic::ConstructTemporaryFileName(const std::strin
   {
     temporaryDirectory = appLogic->GetTemporaryPath();
   }
-  fname = temporaryDirectory + "/" + pid + "_" + fname;
+  // The execution tag makes the filename unique to the execution. It is necessary because files of an execution
+  // are written while previous executions may be still running, and each execution deletes its files when it is finished.
+  fname = temporaryDirectory + "/" + pid + "_" + (executionTag.empty() ? std::string() : executionTag + "_") + fname;
 
   if (tag == "image")
   {
@@ -656,10 +697,18 @@ std::string vtkSlicerCLIModuleLogic::ConstructTemporaryFileName(const std::strin
 void vtkSlicerCLIModuleLogic::ApplyAndWait(vtkMRMLCommandLineModuleNode* node, bool updateDisplay)
 {
   // Just execute and wait.
-  node->Register(this);
   node->SetAttribute("UpdateDisplay", updateDisplay ? "true" : "false");
 
-  vtkSlicerCLIModuleLogic::ApplyTask(node);
+  vtkSmartPointer<vtkSlicerCLIExecution> execution = this->PrepareExecution(node);
+  if (execution)
+  {
+    execution->SetExecuteInCallingThread(true);
+    this->Internal->Executions.push_back(execution);
+    // Executes the module and requests loading of the results
+    execution->Run();
+    // Remove temporary files
+    execution = nullptr;
+  }
 
   while (this->GetApplicationLogic()->GetReadDataQueueSize())
   {
@@ -670,48 +719,71 @@ void vtkSlicerCLIModuleLogic::ApplyAndWait(vtkMRMLCommandLineModuleNode* node, b
 //-----------------------------------------------------------------------------
 void vtkSlicerCLIModuleLogic::KillProcesses()
 {
-  this->Internal->ProcessesKillLock.lock();
-  for (std::vector<itksysProcess*>::iterator it = this->Internal->Processes.begin(); it != this->Internal->Processes.end(); ++it)
+  // A process must be only used by the thread that started it, therefore the processes are not killed here.
+  // The threads that execute the modules are requested to stop, and they kill their own process.
+  for (vtkSlicerCLIExecution* execution : this->Internal->Executions)
   {
-    itksysProcess* process = *it;
-    itksysProcess_Kill(process);
+    if (execution->IsRunning())
+    {
+      execution->RequestAbort();
+    }
   }
-  this->Internal->ProcessesKillLock.unlock();
 }
 
 //-----------------------------------------------------------------------------
 void vtkSlicerCLIModuleLogic::Apply(vtkMRMLCommandLineModuleNode* node, bool updateDisplay)
 {
-  bool ret;
-
-  vtkNew<vtkSlicerTask> task;
-  task->SetTypeToProcessing();
-
-  // Pass the current node as client data to the task.  This allows
-  // the user to switch to another parameter set after the task is
-  // scheduled but before it starts to run. And when the scheduled
-  // task does run, it will operate on the correct node.
-  task->SetTaskFunction(this, (vtkSlicerTask::TaskFunctionPointer)&vtkSlicerCLIModuleLogic::ApplyTask, node);
-
-  // Client data on the task is just a regular pointer, up the
-  // reference count on the node, we'll decrease the reference count
-  // once the task actually runs
-  node->Register(this);
   node->SetAttribute("UpdateDisplay", updateDisplay ? "true" : "false");
 
-  // Schedule the task
-  ret = this->GetApplicationLogic()->ScheduleTask(task.GetPointer());
+  // Prepare execution of the module (write input data to files, etc.). It is done here, in the main thread,
+  // because it uses the scene and nodes that must not be accessed while they may be modified.
+  vtkSmartPointer<vtkSlicerCLIExecution> execution = this->PrepareExecution(node);
+  if (!execution)
+  {
+    // The error is already reported and the node status is updated
+    return;
+  }
 
-  if (!ret)
+  // The status is set before scheduling, because the execution may be run immediately
+  // (if the application logic has no processing thread).
+  node->SetStatus(vtkMRMLCommandLineModuleNode::Scheduled);
+  this->Internal->Executions.push_back(execution);
+
+  // Schedule the execution. It is not scheduled on this object but on the execution object,
+  // because a scheduled task keeps a reference to the object that runs it.
+  if (!execution->Schedule(this->GetApplicationLogic()))
   {
     vtkWarningMacro(<< "Could not schedule task");
+    this->Internal->RemoveExecution(execution);
+    node->SetStatus(vtkMRMLCommandLineModuleNode::Idle);
   }
-  else
+}
+
+//----------------------------------------------------------------------------
+void vtkSlicerCLIModuleLogic::RescheduleEventsFromCurrentThread(bool reschedule)
+{
+  this->Internal->RescheduleCallback->RescheduleEventsFromThreadID(vtkMultiThreader::GetCurrentThreadID(), reschedule);
+}
+
+//----------------------------------------------------------------------------
+void vtkSlicerCLIModuleLogic::FinishExecutionCallback(vtkObject* vtkNotUsed(caller), unsigned long vtkNotUsed(eid), void* clientData, void* vtkNotUsed(callData))
+{
+  // This function is called in the main thread, some time after execution of the module is completed.
+  // The logic may have been deleted since then (in the main thread).
+  vtkSlicerCLIExecution* execution = static_cast<vtkSlicerCLIExecution*>(clientData);
+  if (execution->GetLogic())
   {
-    node->SetOutputText("", false);
-    node->SetErrorText("", false);
-    node->SetStatus(vtkMRMLCommandLineModuleNode::Scheduled);
+    execution->GetLogic()->Internal->RemoveExecution(execution);
   }
+  if (!execution->GetLogic())
+  {
+    if (execution->GetNode()->IsBusy())
+    {
+      execution->GetNode()->SetStatus(vtkMRMLCommandLineModuleNode::Cancelled);
+    }
+    return;
+  }
+  execution->GetLogic()->FinishExecution(execution);
 }
 
 //----------------------------------------------------------------------------
@@ -789,47 +861,51 @@ void vtkSlicerCLIModuleLogic::SetMRMLApplicationLogic(vtkMRMLApplicationLogic* l
 // }
 
 //-----------------------------------------------------------------------------
+// Prepare execution of a module: write the input data to files and build the command line.
 //
-// This routine is called in a separate thread from the main thread.
-// As such, this routine cannot directly or indirectly update the user
-// interface.  In the Slicer architecture, the user interface can be
-// updated whenever a node receives a Modified.  Since calls to
-// Modified() can update the GUI, the ApplyTask must be careful not to
-// modify a MRML node.
+// This method must be called in the main thread, because it uses the scene and the nodes.
+// It may take a long time to complete (if large data sets are written to file).
 //
-void vtkSlicerCLIModuleLogic::ApplyTask(void* clientdata)
+// Returns nullptr if the module cannot be executed. In this case the status of the node is updated.
+vtkSmartPointer<vtkSlicerCLIExecution> vtkSlicerCLIModuleLogic::PrepareExecution(vtkMRMLCommandLineModuleNode* node0)
 {
   // check if MRML node is present
-  if (clientdata == nullptr)
+  if (node0 == nullptr)
   {
     vtkErrorMacro("No input CommandLineModuleNode found");
-    return;
+    return nullptr;
   }
 
-  vtkSmartPointer<vtkMRMLCommandLineModuleNode> node0;
-  // node was registered when the task was scheduled so take reference to
-  // release it when it goes out of scope
-  node0.TakeReference(reinterpret_cast<vtkMRMLCommandLineModuleNode*>(clientdata));
+  vtkSmartPointer<vtkSlicerCLIExecution> execution = vtkSmartPointer<vtkSlicerCLIExecution>::New();
+  execution->SetNode(node0);
+  execution->SetLogic(this);
+  execution->SetHideWindow(this->GetHideWindow());
+  execution->SetRedirectModuleStreams(this->Internal->RedirectModuleStreams);
+  execution->SetContinuousOutputUpdate(node0->IsContinuousOutputUpdate());
+  execution->SetModuleTitle(node0->GetModuleDescription().GetTitle());
 
-  // Check to see if this node/task has been cancelled
-  if (node0->GetStatus() == vtkMRMLCommandLineModuleNode::Cancelling || //
-      node0->GetStatus() == vtkMRMLCommandLineModuleNode::Cancelled)
+  // vector of files to delete
+  std::set<std::string>& filesToDelete = execution->GetFilesToDelete();
+  execution->SetDeleteTemporaryFiles(this->GetDeleteTemporaryFiles());
+
+  // Random tag that makes the temporary filenames of this execution different from filenames of other executions
+  // (only letters are used to avoid confusing the Archetype readers).
+  static const char letters[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  std::string executionTag;
+  for (int i = 0; i < 8; i++)
   {
-    node0->SetOutputText("", false);
-    node0->SetErrorText("", false);
-    node0->SetStatus(vtkMRMLCommandLineModuleNode::Cancelled, false);
-    this->GetApplicationLogic()->RequestModified(node0);
-    return;
+    executionTag += letters[this->Internal->RandomGenerator() % (sizeof(letters) - 1)];
   }
 
-  // Set the callback for progress.  This will only be used for the
-  // scope of this function.
-  LogicNodePair lnp(this, node0);
-  node0->GetModuleDescription().GetProcessInformation()->SetProgressCallback(vtkSlicerCLIModuleLogic::ProgressCallback, &lnp);
+  // Observe the node (if it is not observed already), because the execution is cancelled when the node is cancelled.
+  // Nodes that are added to the scene of this logic are observed, but the node may not be in the scene.
+  vtkNew<vtkIntArray> nodeEvents;
+  nodeEvents->InsertNextValue(vtkCommand::ModifiedEvent);
+  nodeEvents->InsertNextValue(vtkMRMLCommandLineModuleNode::AutoRunEvent);
+  this->GetMRMLNodesObserverManager()->AddObjectEvents(node0, nodeEvents, nullptr, /*logWarningIfSameObservationExists=*/false);
 
   // Determine the type of the module: command line or shared object
-  int (*entryPoint)(int argc, char* argv[]);
-  entryPoint = nullptr;
+  int (*entryPoint)(int argc, char* argv[]) = nullptr;
   CommandLineModuleType commandType = CommandLineModule;
 
   std::string target = node0->GetModuleDescription().GetTarget();
@@ -860,26 +936,28 @@ void vtkSlicerCLIModuleLogic::ApplyTask(void* clientdata)
     }
   }
 
+  execution->SetEntryPoint(entryPoint);
+  execution->SetCommandType(commandType);
+
   vtkInfoMacro("ModuleType: " << node0->GetModuleDescription().GetType());
 
   // map to keep track of MRML Ids and filenames
-  typedef std::map<std::string, std::string> MRMLIDToFileNameMap;
-  MRMLIDToFileNameMap nodesToReload;
-  MRMLIDToFileNameMap nodesToWrite;
+  typedef vtkSlicerCLIExecution::MRMLIDToFileNameMap MRMLIDToFileNameMap;
+  typedef vtkSlicerCLIExecution::MRMLIDMap MRMLIDMap;
+  MRMLIDToFileNameMap& nodesToReload = execution->GetNodesToReload();
+  MRMLIDToFileNameMap& nodesToWrite = execution->GetNodesToWrite();
 
   // map to keep track of the MRML Ids on the main scene to the MRML
   // Ids in the miniscene sent to the module
-  MRMLIDMap sceneToMiniSceneMap;
+  MRMLIDMap& sceneToMiniSceneMap = execution->GetSceneToMiniSceneMap();
 
   // Mini-scene used to communicate a subset of the main scene to the module
   // Additional handling is necessary because we use SmartPointers
   // (see http://slicer.spl.harvard.edu/slicerWiki/index.php/Slicer3:Memory_Management#SmartPointers)
-  vtkNew<vtkMRMLScene> miniscene;
-  std::string minisceneFilename = this->ConstructTemporarySceneFileName(miniscene.GetPointer());
+  vtkMRMLScene* miniscene = execution->GetMiniScene();
+  std::string minisceneFilename = this->ConstructTemporarySceneFileName(miniscene, executionTag);
+  execution->SetMiniSceneFilename(minisceneFilename);
   miniscene->SetRootDirectory(vtksys::SystemTools::GetParentDirectory(minisceneFilename.c_str()).c_str());
-
-  // vector of files to delete
-  std::set<std::string> filesToDelete;
 
   // iterators for parameter groups
   std::vector<ModuleParameterGroup>::iterator pgbeginit = node0->GetModuleDescription().GetParameterGroups().begin();
@@ -919,7 +997,7 @@ void vtkSlicerCLIModuleLogic::ApplyTask(void* clientdata)
           continue;
         }
 
-        std::string fname = this->ConstructTemporaryFileName((*pit).GetTag(), (*pit).GetType(), id, (*pit).GetFileExtensions(), commandType);
+        std::string fname = this->ConstructTemporaryFileName((*pit).GetTag(), (*pit).GetType(), id, (*pit).GetFileExtensions(), commandType, executionTag);
 
         filesToDelete.insert(fname);
         if ((*pit).GetChannel() == "input")
@@ -1067,7 +1145,7 @@ void vtkSlicerCLIModuleLogic::ApplyTask(void* clientdata)
     vtkMRMLModelHierarchyNode* mhnd = vtkMRMLModelHierarchyNode::SafeDownCast(nd);
     if (mhnd)
     {
-      this->AddCompleteModelHierarchyToMiniScene(miniscene.GetPointer(), mhnd, &sceneToMiniSceneMap, filesToDelete);
+      this->AddCompleteModelHierarchyToMiniScene(miniscene, mhnd, &sceneToMiniSceneMap, filesToDelete, executionTag);
     }
 
     // if the file is to be written, then write it
@@ -1168,15 +1246,11 @@ void vtkSlicerCLIModuleLogic::ApplyTask(void* clientdata)
       this->Internal->StartRescheduleNodeEvents(nd);
     }
   }
-  // Start rescheduling the output nodes events.
-  if (commandType == SharedObjectModule)
-  {
-    this->Internal->RescheduleCallback->RescheduleEventsFromThreadID(vtkMultiThreader::GetCurrentThreadID(), true);
-  }
   // write out the miniscene if needed
   if (miniscene->GetNumberOfNodes() > 0)
   {
     miniscene->Commit(minisceneFilename.c_str());
+    filesToDelete.insert(minisceneFilename);
 
     // tell the storage nodes in the miniscene to write their data
     vtkCollection* nodes = miniscene->GetNodes();
@@ -1198,7 +1272,7 @@ void vtkSlicerCLIModuleLogic::ApplyTask(void* clientdata)
   // build the command line
   //
   //
-  std::vector<std::string> commandLineAsString;
+  std::vector<std::string>& commandLineAsString = execution->GetCommandLineAsString();
 
   // Command to execute
   if (node0->GetModuleDescription().GetLocation() != std::string("") && //
@@ -1218,7 +1292,9 @@ void vtkSlicerCLIModuleLogic::ApplyTask(void* clientdata)
     commandLineAsString.emplace_back("--processinformationaddress");
 
     char tname[256];
-    sprintf(tname, "%p", node0->GetModuleDescription().GetProcessInformation());
+    // The module uses the process information of the execution (not the process information of the node,
+    // because that must be only used in the main thread).
+    sprintf(tname, "%p", execution->GetProcessInformation());
 
     commandLineAsString.emplace_back(tname);
   }
@@ -1604,7 +1680,7 @@ void vtkSlicerCLIModuleLogic::ApplyTask(void* clientdata)
         node0->SetErrorText(errorText, false);
         node0->SetStatus(vtkMRMLCommandLineModuleNode::Idle, false);
         this->GetApplicationLogic()->RequestModified(node0);
-        return;
+        return nullptr;
       }
     }
     else if ((*iit).second.GetTag() == "point" //
@@ -1616,7 +1692,7 @@ void vtkSlicerCLIModuleLogic::ApplyTask(void* clientdata)
       node0->SetErrorText(errorText, false);
       node0->SetStatus(vtkMRMLCommandLineModuleNode::Idle, false);
       this->GetApplicationLogic()->RequestModified(node0);
-      return;
+      return nullptr;
     }
     else
     {
@@ -1666,372 +1742,45 @@ void vtkSlicerCLIModuleLogic::ApplyTask(void* clientdata)
         node0->SetErrorText(errorText, false);
         node0->SetStatus(vtkMRMLCommandLineModuleNode::CompletedWithErrors, false);
         this->GetApplicationLogic()->RequestModified(node0);
-        return;
+        return nullptr;
       }
     }
   }
 
-  // copy the command line arguments into an array of pointers to
-  // chars
-  char** command = new char*[commandLineAsString.size() + 1];
-  for (std::vector<std::string>::size_type i = 0; i < commandLineAsString.size(); ++i)
-  {
-    command[i] = const_cast<char*>(commandLineAsString[i].c_str());
-  }
-  command[commandLineAsString.size()] = nullptr;
-
-  // print the command line
-  //
-  std::stringstream information0;
-  information0 << node0->GetModuleDescription().GetTitle() << " command line: " << std::endl << std::endl;
-  for (std::vector<std::string>::size_type i = 0; i < commandLineAsString.size(); ++i)
-  {
-    information0 << command[i] << " ";
-  }
-  vtkInfoMacro(<< information0.str());
-
-  // run the filter
-  //
-  //
+  // Reset the process information and the outputs of the previous execution.
   node0->GetModuleDescription().GetProcessInformation()->Initialize();
   node0->SetOutputText("", false);
   node0->SetErrorText("", false);
-  node0->SetStatus(vtkMRMLCommandLineModuleNode::Running, false);
-  this->GetApplicationLogic()->RequestModified(node0);
-  if (commandType == CommandLineModule)
-  {
-    // Run as a command line module
-    //
-    //
 
-    // Unset ITK_AUTOLOAD_PATH environment variable to prevent the CLI from
-    // loading the itkMRMLIDIOPlugin plugin because executable CLIs read images
-    // from file and not from shared memory. Worst the plugin in the CLI
-    // could clash by loading libraries (ITK, VTK, MRML) other than the
-    // statically linked to the executable.
-    // Historically, there was an nvidia driver bug that causes the module
-    // to fail on exit with undefined symbol.
-    std::string saveITKAutoLoadPath;
-    itksys::SystemTools::GetEnv("ITK_AUTOLOAD_PATH", saveITKAutoLoadPath);
-    std::string emptyString("ITK_AUTOLOAD_PATH=");
-    int putSuccess = itksys::SystemTools::PutEnv(const_cast<char*>(emptyString.c_str()));
-    if (!putSuccess)
-    {
-      vtkErrorMacro("Unable to reset ITK_AUTOLOAD_PATH.");
-    }
-    //
-    // now run the process
-    //
-    itksysProcess* process = itksysProcess_New();
+  return execution;
+}
 
-    this->Internal->Processes.push_back(process);
+//-----------------------------------------------------------------------------
+// Complete execution of a module: request loading of the results into the scene.
+//
+// This method must be called in the main thread (because it uses the scene and the nodes),
+// after the execution is completed.
+//
+void vtkSlicerCLIModuleLogic::FinishExecution(vtkSlicerCLIExecution* execution)
+{
+  vtkMRMLCommandLineModuleNode* node0 = execution->GetNode();
+  CommandLineModuleType commandType = execution->GetCommandType();
+  typedef vtkSlicerCLIExecution::MRMLIDToFileNameMap MRMLIDToFileNameMap;
+  typedef vtkSlicerCLIExecution::MRMLIDMap MRMLIDMap;
+  MRMLIDToFileNameMap& nodesToReload = execution->GetNodesToReload();
+  MRMLIDMap& sceneToMiniSceneMap = execution->GetSceneToMiniSceneMap();
+  vtkMRMLScene* miniscene = execution->GetMiniScene();
+  std::string minisceneFilename = execution->GetMiniSceneFilename();
+  std::set<std::string>& filesToDelete = execution->GetFilesToDelete();
+  MRMLIDToFileNameMap::const_iterator id2fn0;
+  std::vector<ModuleParameterGroup>::iterator pgbeginit = node0->GetModuleDescription().GetParameterGroups().begin();
+  std::vector<ModuleParameterGroup>::iterator pgendit = node0->GetModuleDescription().GetParameterGroups().end();
+  std::vector<ModuleParameterGroup>::iterator pgit;
 
-    // setup the command
-    itksysProcess_SetCommand(process, command);
-    itksysProcess_SetOption(process, itksysProcess_Option_Detach, 0);
-    // This only affects the itksys process behavior on Windows.
-    itksysProcess_SetOption(process, itksysProcess_Option_HideWindow, this->GetHideWindow());
-    // itksysProcess_SetTimeout(process, 5.0); // 5 seconds
+  this->Internal->RemoveExecution(execution);
 
-    // execute the command
-    itksysProcess_Execute(process);
-
-    // restore the load path
-    std::string putEnvString = ("ITK_AUTOLOAD_PATH=");
-    putEnvString = putEnvString + saveITKAutoLoadPath;
-    putSuccess = itksys::SystemTools::PutEnv(const_cast<char*>(putEnvString.c_str()));
-    if (!putSuccess)
-    {
-      vtkErrorMacro("Unable to restore ITK_AUTOLOAD_PATH. ");
-    }
-
-    // Wait for the command to finish
-    char* tbuffer;
-    int length;
-    int pipe;
-    const double timeoutlimit = 0.1; // tenth of a second
-    double timeout = timeoutlimit;
-    std::string stdoutbuffer;
-    std::string stdoutbufferWithoutProgressInfo; // stdout, with progress information removed
-    std::string stderrbuffer;
-    std::string::size_type tagend;
-    std::string::size_type tagstart;
-    while ((pipe = itksysProcess_WaitForData(process, &tbuffer, &length, &timeout)) != 0)
-    {
-      // increment the elapsed time
-      bool enableUpdateOutputDuringExecution = node0->IsContinuousOutputUpdate();
-      node0->GetModuleDescription().GetProcessInformation()->ElapsedTime += (timeoutlimit - timeout);
-      this->GetApplicationLogic()->RequestModified(node0);
-
-      // reset the timeout value
-      timeout = timeoutlimit;
-
-      // Check to see if the plugin was cancelled
-      if (node0->GetModuleDescription().GetProcessInformation()->Abort)
-      {
-        itksysProcess_Kill(process);
-        this->Internal->Processes.erase(std::find(this->Internal->Processes.begin(), this->Internal->Processes.end(), process));
-        node0->GetModuleDescription().GetProcessInformation()->Progress = 0;
-        node0->GetModuleDescription().GetProcessInformation()->StageProgress = 0;
-        this->GetApplicationLogic()->RequestModified(node0);
-        break;
-      }
-
-      // Capture the output from the filter
-      if (length != 0 && tbuffer != nullptr)
-      {
-        if (pipe == itksysProcess_Pipe_STDOUT)
-        {
-          // std::cout << "STDOUT: " << std::string(tbuffer, length) << std::endl;
-          std::string stdoutNewContent(tbuffer, length);
-          stdoutbuffer.append(stdoutNewContent);
-
-          bool foundTag = false;
-          // search for the last occurrence of </filter-progress>
-          tagend = stdoutbuffer.rfind("</filter-progress>");
-          if (tagend != std::string::npos)
-          {
-            tagstart = stdoutbuffer.rfind("<filter-progress>");
-            if (tagstart != std::string::npos)
-            {
-              std::string progressString(stdoutbuffer, tagstart + 17, tagend - tagstart - 17);
-              node0->GetModuleDescription().GetProcessInformation()->Progress = atof(progressString.c_str());
-              foundTag = true;
-            }
-          }
-          // search for the last occurrence of </filter-stage-progress>
-          tagend = stdoutbuffer.rfind("</filter-stage-progress>");
-          if (tagend != std::string::npos)
-          {
-            tagstart = stdoutbuffer.rfind("<filter-stage-progress>");
-            if (tagstart != std::string::npos)
-            {
-              std::string progressString(stdoutbuffer, tagstart + 23, tagend - tagstart - 23);
-              node0->GetModuleDescription().GetProcessInformation()->StageProgress = atof(progressString.c_str());
-              foundTag = true;
-            }
-          }
-
-          // search for the last occurrence of </filter-name>
-          tagend = stdoutbuffer.rfind("</filter-name>");
-          if (tagend != std::string::npos)
-          {
-            tagstart = stdoutbuffer.rfind("<filter-name>");
-            if (tagstart != std::string::npos)
-            {
-              std::string filterString(stdoutbuffer, tagstart + 13, tagend - tagstart - 13);
-              strncpy(node0->GetModuleDescription().GetProcessInformation()->ProgressMessage, filterString.c_str(), 1023);
-              foundTag = true;
-            }
-          }
-
-          // search for the last occurrence of </filter-comment>
-          tagend = stdoutbuffer.rfind("</filter-comment>");
-          if (tagend != std::string::npos)
-          {
-            tagstart = stdoutbuffer.rfind("<filter-comment>");
-            if (tagstart != std::string::npos)
-            {
-              std::string progressMessage(stdoutbuffer, tagstart + 16, tagend - tagstart - 16);
-              strncpy(node0->GetModuleDescription().GetProcessInformation()->ProgressMessage, progressMessage.c_str(), 1023);
-              foundTag = true;
-            }
-          }
-          if (enableUpdateOutputDuringExecution)
-          {
-            vtkSlicerCLIModuleLogic::RemoveProgressInfoFromProcessOutput(stdoutNewContent);
-            stdoutbufferWithoutProgressInfo.append(stdoutNewContent);
-            node0->SetOutputText(stdoutbufferWithoutProgressInfo, false);
-          }
-          if (foundTag || enableUpdateOutputDuringExecution)
-          {
-            this->GetApplicationLogic()->RequestModified(node0);
-          }
-        }
-        else if (pipe == itksysProcess_Pipe_STDERR)
-        {
-          stderrbuffer = stderrbuffer.append(tbuffer, length);
-          if (enableUpdateOutputDuringExecution)
-          {
-            node0->SetErrorText(stderrbuffer, false);
-            this->GetApplicationLogic()->RequestModified(node0);
-          }
-        }
-      }
-    }
-    this->Internal->ProcessesKillLock.lock();
-    itksysProcess_WaitForExit(process, nullptr);
-    this->Internal->ProcessesKillLock.unlock();
-
-    vtkSlicerCLIModuleLogic::RemoveProgressInfoFromProcessOutput(stdoutbuffer);
-    if (stdoutbuffer.size() > 0)
-    {
-      vtkInfoMacro(<< node0->GetModuleDescription().GetTitle() << " standard output:\n\n" << stdoutbuffer);
-    }
-    node0->SetOutputText(stdoutbuffer, false);
-
-    if (stderrbuffer.size() > 0)
-    {
-      vtkErrorMacro(<< node0->GetModuleDescription().GetTitle() << " standard error:\n\n" << stderrbuffer);
-    }
-    node0->SetErrorText(stderrbuffer, false);
-
-    // check the exit state / error state of the process
-    if (node0->GetStatus() == vtkMRMLCommandLineModuleNode::Cancelling)
-    {
-      node0->SetStatus(vtkMRMLCommandLineModuleNode::Cancelled, false);
-      this->GetApplicationLogic()->RequestModified(node0);
-    }
-    else
-    {
-      int result = itksysProcess_GetState(process);
-      if (result == itksysProcess_State_Exited)
-      {
-        // executable exited cleanly and must of done
-        // "something"
-        if (itksysProcess_GetExitValue(process) == 0)
-        {
-          // executable exited without errors,
-          vtkInfoMacro(<< node0->GetModuleDescription().GetTitle() << " completed without errors");
-        }
-        else
-        {
-          vtkErrorMacro(<< node0->GetModuleDescription().GetTitle() << " completed with errors");
-          node0->SetStatus(vtkMRMLCommandLineModuleNode::CompletedWithErrors, false);
-          this->GetApplicationLogic()->RequestModified(node0);
-        }
-      }
-      else if (result == itksysProcess_State_Expired)
-      {
-        vtkErrorMacro(<< node0->GetModuleDescription().GetTitle() << " timed out");
-        node0->SetStatus(vtkMRMLCommandLineModuleNode::CompletedWithErrors, false);
-        this->GetApplicationLogic()->RequestModified(node0);
-      }
-      else
-      {
-        std::string message;
-        if (result == itksysProcess_State_Exception)
-        {
-          int excResult = itksysProcess_GetExitException(process);
-          switch (excResult)
-          {
-            case itksysProcess_Exception_None: message = "terminated with no exceptions"; break;
-            case itksysProcess_Exception_Fault: message = "terminated with a fault"; break;
-            case itksysProcess_Exception_Illegal: message = "terminated with an illegal instruction"; break;
-            case itksysProcess_Exception_Interrupt: message = "terminated with an interrupt"; break;
-            case itksysProcess_Exception_Numerical: message = "terminated with a numerical fault"; break;
-            case itksysProcess_Exception_Other: message = "terminated with an unknown exception"; break;
-          }
-        }
-        else if (result == itksysProcess_State_Error)
-        {
-          message = "process was null when state was queried";
-        }
-        else
-        {
-          std::stringstream information;
-          information << "unknown termination (result=" << result << ")";
-          message = information.str();
-        }
-        vtkErrorMacro(<< node0->GetModuleDescription().GetTitle() << " " << message);
-        node0->SetStatus(vtkMRMLCommandLineModuleNode::CompletedWithErrors, false);
-        this->GetApplicationLogic()->RequestModified(node0);
-      }
-
-      // clean up
-      this->Internal->ProcessesKillLock.lock();
-      this->Internal->Processes.erase(std::find(this->Internal->Processes.begin(), this->Internal->Processes.end(), process));
-      itksysProcess_Delete(process);
-      this->Internal->ProcessesKillLock.unlock();
-    }
-  }
-  else if (commandType == SharedObjectModule)
-  {
-    // Run as a shared object module
-    //
-    //
-
-    std::ostringstream coutstringstream;
-    std::ostringstream cerrstringstream;
-    std::streambuf* origcoutrdbuf = std::cout.rdbuf();
-    std::streambuf* origcerrrdbuf = std::cerr.rdbuf();
-    int returnValue = 0;
-    try
-    {
-      if (this->Internal->RedirectModuleStreams)
-      {
-        // redirect the streams
-        std::cout.rdbuf(coutstringstream.rdbuf());
-        std::cerr.rdbuf(cerrstringstream.rdbuf());
-      }
-
-      // run the module
-      if (entryPoint != nullptr)
-      {
-        returnValue = (*entryPoint)(commandLineAsString.size(), command);
-      }
-
-      // report the output
-      if (coutstringstream.str().size() > 0)
-      {
-        vtkInfoMacro(<< node0->GetModuleDescription().GetTitle() + " standard output:\n\n" + coutstringstream.str());
-      }
-      node0->SetOutputText(coutstringstream.str(), false);
-      if (cerrstringstream.str().size() > 0)
-      {
-        vtkErrorMacro(<< node0->GetModuleDescription().GetTitle() + " standard error:\n\n" + cerrstringstream.str());
-      }
-      node0->SetErrorText(cerrstringstream.str(), false);
-
-      if (this->Internal->RedirectModuleStreams)
-      {
-        // reset the streams
-        std::cout.rdbuf(origcoutrdbuf);
-        std::cerr.rdbuf(origcerrrdbuf);
-      }
-    }
-    catch (itk::ExceptionObject& exc)
-    {
-      if (node0->GetStatus() == vtkMRMLCommandLineModuleNode::Cancelling)
-      {
-        vtkInfoMacro(<< node0->GetModuleDescription().GetTitle() << " cancelled.");
-      }
-      else
-      {
-        vtkErrorMacro(<< node0->GetModuleDescription().GetTitle() << " terminated with an exception: " << exc);
-        node0->SetStatus(vtkMRMLCommandLineModuleNode::CompletedWithErrors, false);
-        this->GetApplicationLogic()->RequestModified(node0);
-      }
-
-      std::cout.rdbuf(origcoutrdbuf);
-      std::cerr.rdbuf(origcerrrdbuf);
-    }
-    catch (...)
-    {
-      vtkErrorMacro(<< node0->GetModuleDescription().GetTitle() << " terminated with an unknown exception.");
-      node0->SetStatus(vtkMRMLCommandLineModuleNode::CompletedWithErrors, false);
-      this->GetApplicationLogic()->RequestModified(node0);
-
-      std::cout.rdbuf(origcoutrdbuf);
-      std::cerr.rdbuf(origcerrrdbuf);
-    }
-    if (node0->GetStatus() == vtkMRMLCommandLineModuleNode::Cancelling)
-    {
-      node0->SetStatus(vtkMRMLCommandLineModuleNode::Cancelled, false);
-      this->GetApplicationLogic()->RequestModified(node0);
-    }
-    // Check the return status of the module
-    if (returnValue)
-    {
-      vtkErrorMacro(<< node0->GetModuleDescription().GetTitle() << " returned " << returnValue << " which probably indicates an error.");
-      node0->SetStatus(vtkMRMLCommandLineModuleNode::CompletedWithErrors, false);
-      this->GetApplicationLogic()->RequestModified(node0);
-      std::cout.rdbuf(origcoutrdbuf);
-      std::cerr.rdbuf(origcerrrdbuf);
-    }
-  }
-
-  if (node0->GetStatus() == vtkMRMLCommandLineModuleNode::Cancelling)
+  // The module may have been cancelled since its execution was completed, or before it was started
+  if (node0->GetStatus() == vtkMRMLCommandLineModuleNode::Cancelling || (execution->IsAbortRequested() && node0->IsBusy()))
   {
     node0->SetStatus(vtkMRMLCommandLineModuleNode::Cancelled, false);
     this->GetApplicationLogic()->RequestModified(node0);
@@ -2041,16 +1790,6 @@ void vtkSlicerCLIModuleLogic::ApplyTask(void* clientdata)
   {
     node0->SetStatus(vtkMRMLCommandLineModuleNode::Completing, false);
     this->GetApplicationLogic()->RequestModified(node0);
-  }
-  // reset the progress to zero
-  node0->GetModuleDescription().GetProcessInformation()->Progress = 0;
-  node0->GetModuleDescription().GetProcessInformation()->StageProgress = 0;
-  this->GetApplicationLogic()->RequestModified(node0);
-
-  // Stop rescheduling the output nodes events.
-  if (commandType == SharedObjectModule)
-  {
-    this->Internal->RescheduleCallback->RescheduleEventsFromThreadID(vtkMultiThreader::GetCurrentThreadID(), false);
   }
 
   // import the results if the plugin was allowed to complete
@@ -2131,12 +1870,10 @@ void vtkSlicerCLIModuleLogic::ApplyTask(void* clientdata)
         }
 
         // Place a request to read the miniscene and map any ids as necessary
+        // (the file is deleted after it is read)
+        filesToDelete.erase(minisceneFilename);
         vtkMTimeType requestUID = this->GetApplicationLogic()->RequestReadScene(minisceneFilename, keys, values, displayData, deleteFile);
         this->Internal->SetLastRequest(node0, requestUID);
-      }
-      else // but delete the temporary file.
-      {
-        filesToDelete.insert(minisceneFilename);
       }
     }
 
@@ -2260,30 +1997,6 @@ void vtkSlicerCLIModuleLogic::ApplyTask(void* clientdata)
     } // for pgit
   } // if status == Completing
 
-  // clean up
-  //
-  //
-  delete[] command;
-
-  // Remove any remaining temporary files.  At this point, these files
-  // should be the files written as inputs to the module
-  if (this->GetDeleteTemporaryFiles())
-  {
-    bool removed;
-    std::set<std::string>::iterator fit;
-    for (fit = filesToDelete.begin(); fit != filesToDelete.end(); ++fit)
-    {
-      if (itksys::SystemTools::FileExists((*fit).c_str()))
-      {
-        removed = static_cast<bool>(itksys::SystemTools::RemoveFile((*fit).c_str()));
-        if (!removed)
-        {
-          vtkWarningMacro("Unable to delete temporary file " << *fit);
-        }
-      }
-    }
-  }
-
   // The CLI node is only completed if the outputs are loaded back into the
   // scene.
   // This is a special case where no output is needed to be read. Usually
@@ -2295,16 +2008,6 @@ void vtkSlicerCLIModuleLogic::ApplyTask(void* clientdata)
     node0->SetStatus(vtkMRMLCommandLineModuleNode::Completed, false);
     this->GetApplicationLogic()->RequestModified(node0);
   }
-}
-
-//-----------------------------------------------------------------------------
-void vtkSlicerCLIModuleLogic::ProgressCallback(void* who)
-{
-  LogicNodePair* lnp = reinterpret_cast<LogicNodePair*>(who);
-
-  // All we need to do is tell the node that it was Modified.  The
-  // shared object plugin modifies fields in the ProcessInformation directly.
-  lnp->first->GetApplicationLogic()->RequestModified(lnp->second);
 }
 
 //-----------------------------------------------------------------------------
@@ -2453,6 +2156,29 @@ void vtkSlicerCLIModuleLogic::ProcessMRMLNodesEvents(vtkObject* caller, unsigned
   assert(node);
   // Observe only the CLI of the logic.
   vtkMRMLCommandLineModuleNode* cliNode = vtkMRMLCommandLineModuleNode::SafeDownCast(node);
+  if (cliNode && event == vtkCommand::ModifiedEvent)
+  {
+    // If the node is cancelled then its running executions are requested to stop,
+    // and its executions that are not started yet are finished without executing them.
+    bool cancelled = (cliNode->GetStatus() == vtkMRMLCommandLineModuleNode::Cancelling);
+    std::vector<vtkSmartPointer<vtkSlicerCLIExecution>> notStartedExecutions;
+    for (vtkSlicerCLIExecution* execution : this->Internal->Executions)
+    {
+      if (execution->GetNode() != cliNode)
+      {
+        continue;
+      }
+      execution->SetContinuousOutputUpdate(cliNode->IsContinuousOutputUpdate());
+      if (cancelled && execution->Cancel(/*wait=*/false))
+      {
+        notStartedExecutions.push_back(execution);
+      }
+    }
+    for (vtkSlicerCLIExecution* execution : notStartedExecutions)
+    {
+      execution->ExecuteInMainThread(vtkSlicerCLIModuleLogic::FinishExecutionCallback);
+    }
+  }
   if (cliNode && //
       cliNode->GetModuleTitle() == this->Internal->DefaultModuleDescription.GetTitle())
   {
@@ -2543,8 +2269,9 @@ void vtkSlicerCLIModuleLogic::AutoRun(vtkMRMLCommandLineModuleNode* node)
 //---------------------------------------------------------------------------
 void vtkSlicerCLIModuleLogic::AddCompleteModelHierarchyToMiniScene(vtkMRMLScene* miniscene,
                                                                    vtkMRMLModelHierarchyNode* mhnd,
-                                                                   MRMLIDMap* sceneToMiniSceneMap,
-                                                                   std::set<std::string>& filesToDelete)
+                                                                   std::map<std::string, std::string>* sceneToMiniSceneMap,
+                                                                   std::set<std::string>& filesToDelete,
+                                                                   const std::string& executionTag)
 {
   if (!mhnd)
   {
@@ -2577,7 +2304,7 @@ void vtkSlicerCLIModuleLogic::AddCompleteModelHierarchyToMiniScene(vtkMRMLScene*
     if (p)
     {
       // find parent in the sceneToMiniSceneMap
-      MRMLIDMap::iterator mit = sceneToMiniSceneMap->find(p->GetID());
+      std::map<std::string, std::string>::iterator mit = sceneToMiniSceneMap->find(p->GetID());
       if (mit != sceneToMiniSceneMap->end())
       {
         mhcp->SetParentNodeID((*mit).second.c_str());
@@ -2624,7 +2351,7 @@ void vtkSlicerCLIModuleLogic::AddCompleteModelHierarchyToMiniScene(vtkMRMLScene*
         if (msnd)
         {
           vtkMRMLModelStorageNode* s = vtkMRMLModelStorageNode::SafeDownCast(miniscene->CopyNode(msnd));
-          std::string fname = this->ConstructTemporaryFileName("geometry", "", tmcp->GetID(), std::vector<std::string>(), CommandLineModule);
+          std::string fname = this->ConstructTemporaryFileName("geometry", "", tmcp->GetID(), std::vector<std::string>(), CommandLineModule, executionTag);
           s->SetFileName(fname.c_str());
           filesToDelete.insert(fname);
           tmcp->SetAndObserveStorageNodeID(s->GetID());
@@ -2677,50 +2404,4 @@ int vtkSlicerCLIModuleLogic::GetCoordinateSystemFromString(const char* coordinat
     vtkErrorMacro("Invalid coordinateSystemFlag value: " << coordinateSystem << ", assuming lps");
   }
   return coordinateSystem;
-}
-
-//---------------------------------------------------------------------------
-void vtkSlicerCLIModuleLogic::RemoveProgressInfoFromProcessOutput(std::string& text)
-{
-  // remove the embedded XML from the stdout stream
-  //
-  // Note that itksys::RegularExpression gives begin()/end() as
-  // size_types not iterators. So we need to use the version of
-  // erase that takes a position and length to erase.
-  //
-  itksys::RegularExpression filterProgressRegExp("<filter-progress>[^<]*</filter-progress>[ \t\n\r]*");
-  while (filterProgressRegExp.find(text))
-  {
-    text.erase(filterProgressRegExp.start(), filterProgressRegExp.end() - filterProgressRegExp.start());
-  }
-  itksys::RegularExpression filterStageProgressRegExp("<filter-stage-progress>[^<]*</filter-stage-progress>[ \t\n\r]*");
-  while (filterStageProgressRegExp.find(text))
-  {
-    text.erase(filterStageProgressRegExp.start(), filterStageProgressRegExp.end() - filterStageProgressRegExp.start());
-  }
-  itksys::RegularExpression filterNameRegExp("<filter-name>[^<]*</filter-name>[ \t\n\r]*");
-  while (filterNameRegExp.find(text))
-  {
-    text.erase(filterNameRegExp.start(), filterNameRegExp.end() - filterNameRegExp.start());
-  }
-  itksys::RegularExpression filterCommentRegExp("<filter-comment>[^<]*</filter-comment>[ \t\n\r]*");
-  while (filterCommentRegExp.find(text))
-  {
-    text.erase(filterCommentRegExp.start(), filterCommentRegExp.end() - filterCommentRegExp.start());
-  }
-  itksys::RegularExpression filterTimeRegExp("<filter-time>[^<]*</filter-time>[ \t\n\r]*");
-  while (filterTimeRegExp.find(text))
-  {
-    text.erase(filterTimeRegExp.start(), filterTimeRegExp.end() - filterTimeRegExp.start());
-  }
-  itksys::RegularExpression filterStartRegExp("<filter-start>[^<]*</filter-start>[ \t\n\r]*");
-  while (filterStartRegExp.find(text))
-  {
-    text.erase(filterStartRegExp.start(), filterStartRegExp.end() - filterStartRegExp.start());
-  }
-  itksys::RegularExpression filterEndRegExp("<filter-end>[^<]*</filter-end>[ \t\n\r]*");
-  while (filterEndRegExp.find(text))
-  {
-    text.erase(filterEndRegExp.start(), filterEndRegExp.end() - filterEndRegExp.start());
-  }
 }

@@ -41,5 +41,33 @@
       <index>0</index>
       <description><![CDATA[Output file]]></description>
     </file>
+    <table>
+      <name>InputTable</name>
+      <label>Input Table</label>
+      <channel>input</channel>
+      <longflag>--inputtable</longflag>
+      <description><![CDATA[Optional input table. The module fails if it is specified and it cannot be read.]]></description>
+    </table>
+    <table>
+      <name>OutputTable</name>
+      <label>Output Table</label>
+      <channel>output</channel>
+      <longflag>--outputtable</longflag>
+      <description><![CDATA[Optional output table. Content of the input table is copied into it.]]></description>
+    </table>
+    <integer>
+      <name>ProgressSteps</name>
+      <label>Progress Steps</label>
+      <longflag>--progresssteps</longflag>
+      <description><![CDATA[Number of steps that the module reports progress of, before it performs the operation. Progress is not reported if set to 0.]]></description>
+      <default>0</default>
+    </integer>
+    <integer>
+      <name>ProgressStepDelayMs</name>
+      <label>Progress Step Delay</label>
+      <longflag>--progressstepdelayms</longflag>
+      <description><![CDATA[Time to wait after reporting progress of a step, in milliseconds.]]></description>
+      <default>0</default>
+    </integer>
   </parameters>
 </executable>

@@ -90,6 +90,10 @@ if(NOT DEFINED ${PROJECT_NAME}_INSTALL_NO_DEVELOPMENT)
 endif()
 if(NOT ${PROJECT_NAME}_INSTALL_NO_DEVELOPMENT)
   file(GLOB headers "${CMAKE_CURRENT_SOURCE_DIR}/*.h")
+  # Headers of classes that are only used internally
+  list(REMOVE_ITEM headers
+    "${CMAKE_CURRENT_SOURCE_DIR}/vtkSlicerCLIExecution.h"
+    )
   install(
     FILES ${headers} ${CMAKE_CURRENT_BINARY_DIR}/${configure_header_file}
     DESTINATION include/${PROJECT_NAME} COMPONENT Development)
@@ -125,8 +129,13 @@ endif()
 # --------------------------------------------------------------------------
 set(lib_name SlicerBaseLogic)
 
+# Classes that are only used internally (not exported and not Python-wrapped)
+set(SlicerBaseLogic_PRIVATE_SRCS
+  vtkSlicerCLIExecution.cxx
+  )
+
 #set(srcs ${SlicerBaseLogic_SRCS} ${Instantiator_SRCS})
-set(srcs ${SlicerBaseLogic_SRCS})
+set(srcs ${SlicerBaseLogic_SRCS} ${SlicerBaseLogic_PRIVATE_SRCS})
 
 add_library(${lib_name} ${srcs})
 
