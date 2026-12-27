@@ -107,6 +107,11 @@ public:
   /// It must be called from the main thread, before the execution is run.
   void SetExecuteInCallingThread(bool inCallingThread) { this->ExecuteInCallingThread = inCallingThread; }
 
+  /// True if execution of the node has been requested again: this execution must not update the node anymore.
+  /// It must be only set from the main thread (at any time); it can be read from any thread.
+  void SetSuperseded(bool superseded) { this->Superseded = superseded; }
+  bool IsSuperseded() { return this->Superseded; }
+
   /// Settings of the logic and the node that the thread that runs the execution needs.
   void SetHideWindow(bool hide) { this->HideWindow = hide; }
   void SetRedirectModuleStreams(bool redirect) { this->RedirectModuleStreams = redirect; }
@@ -180,6 +185,7 @@ protected:
   void SetErrorText(const std::string& text);
 
   /// Request copying the status, output, and progress to the node and invoking its Modified event in the main thread.
+  /// It does nothing if the execution is superseded.
   /// It must be only called from the thread that runs the execution.
   void RequestNodeModified();
 
@@ -204,6 +210,7 @@ private:
   std::string ModuleTitle;
   vtkSlicerCLIModuleLogic* Logic{ nullptr };
   bool ExecuteInCallingThread{ false };
+  std::atomic<bool> Superseded{ false };
   bool HideWindow{ true };
   bool RedirectModuleStreams{ true };
   std::atomic<bool> ContinuousOutputUpdate{ false };
