@@ -1,4 +1,7 @@
+import re
+
 import qt
+import vtk
 
 import slicer
 from slicer.util import VTKObservationMixin
@@ -87,6 +90,18 @@ class CLIEventTestTest(ScriptedLoadableModuleTest):
     def setUp(self):
         """Reset the state for testing."""
 
+    def _stopWhenTestIsFinished(self, cliNode, observerTag=None):
+        """Cancel the module and remove the observer when the test is finished, even if the test fails.
+        A long-running module or an observer that is left behind would disturb the tests that follow.
+        """
+
+        def cleanup():
+            if observerTag is not None:
+                cliNode.RemoveObserver(observerTag)
+            cliNode.Cancel()
+
+        self.addCleanup(cleanup)
+
     def runTest(self):
         """Run as few or as many tests as needed here."""
         self.setUp()
@@ -97,6 +112,10 @@ class CLIEventTestTest(ScriptedLoadableModuleTest):
         self.test_CLIStatusEventOnErrorTestAsynchronous()
         self.test_SubjectHierarchyReference()
         self.test_CLIProgressBarDetails()
+        self.test_CLIProgressBarProgress()
+        self.test_CLICancelNodeNotInSceneWhileRunning()
+        self.test_CLICancelNodeNotInSceneBeforeStart()
+        self.test_CLIExecutionsWithSameInput()
 
     # Testing a the status event on a normal execution
     def test_CLIStatusEventTestSynchronous(self):
@@ -273,3 +292,235 @@ class CLIEventTestTest(ScriptedLoadableModuleTest):
         progressBar.setCommandLineModuleNode(None)
         progressBar.deleteLater()
         slicer.mrmlScene.RemoveNode(cliNode)
+
+    # Testing that progress, stage progress, progress message, and elapsed time of a running CLI
+    # are displayed in the progress bar
+    def test_CLIProgressBarProgress(self):
+        self.delayDisplay("Testing display of progress of a running CLI")
+
+        tempFile = qt.QTemporaryFile("CLIEventTest-outputFile-XXXXXX")
+        self.assertTrue(tempFile.open())
+
+        numberOfSteps = 10
+        parameters = {}
+        parameters["InputValue1"] = 1
+        parameters["InputValue2"] = 2
+        parameters["OperationType"] = "Addition"
+        parameters["OutputFile"] = tempFile.fileName()
+        parameters["ProgressSteps"] = numberOfSteps
+        parameters["ProgressStepDelayMs"] = 300
+
+        cliModule = slicer.modules.cli4test
+        cliNode = slicer.cli.createNode(cliModule)
+
+        progressBarWidget = slicer.qSlicerCLIProgressBar()
+        progressBarWidget.setCommandLineModuleNode(cliNode)
+        progressBar = progressBarWidget.findChild("QProgressBar", "ProgressBar")
+        stageProgressBar = progressBarWidget.findChild("QProgressBar", "StageProgressBar")
+        statusLabel = progressBarWidget.findChild("QLabel", "StatusLabel")
+
+        # Record what is displayed while the module is running
+        # (progress bar maximum is 0 while there is no progress information yet)
+        progressValues = []
+        stageProgressValues = []
+        progressMessages = []
+        elapsedTimes = []
+
+        def recordDisplayedProgress():
+            if cliNode.GetStatus() != cliNode.Running or progressBar.maximum == 0:
+                return
+            # Progress and stage progress are updated together
+            self.assertLessEqual(abs(stageProgressBar.value - progressBar.value / 2), 1)
+            if not progressValues or progressValues[-1] != progressBar.value:
+                progressValues.append(progressBar.value)
+                stageProgressValues.append(stageProgressBar.value)
+            if not progressMessages or progressMessages[-1] != stageProgressBar.format:
+                progressMessages.append(stageProgressBar.format)
+            elapsedTime = re.search(r"\(([0-9.]+)s\)", statusLabel.text)
+            if elapsedTime and (not elapsedTimes or elapsedTimes[-1] != float(elapsedTime.group(1))):
+                elapsedTimes.append(float(elapsedTime.group(1)))
+
+        slicer.cli.run(cliModule, cliNode, parameters, False)
+        timer = qt.QElapsedTimer()
+        timer.start()
+        while cliNode.IsBusy():
+            self.assertLess(timer.elapsed(), 60000, "CLI module has not completed")
+            slicer.app.processEvents()
+            recordDisplayedProgress()
+        slicer.app.processEvents()
+
+        print(f"Displayed progress values: {progressValues}")
+        print(f"Displayed stage progress values: {stageProgressValues}")
+        print(f"Displayed progress messages: {progressMessages}")
+        print(f"Displayed elapsed times: {elapsedTimes}")
+
+        self.assertEqual(cliNode.GetStatus(), cliNode.Completed)
+
+        # Progress: the module reports 10%, 20%, ... 100%. Not all values may be displayed (updates
+        # may be merged), but several of them must be, in increasing order.
+        # Displayed value may differ by 1 from the reported value due to rounding.
+        self.assertGreaterEqual(len(progressValues), 3)
+        self.assertEqual(progressValues, sorted(progressValues))
+        for progressValue in progressValues:
+            self.assertLessEqual(min(progressValue % 10, 10 - progressValue % 10), 1)
+
+        # Stage progress
+        self.assertGreaterEqual(len(stageProgressValues), 3)
+        self.assertEqual(stageProgressValues, sorted(stageProgressValues))
+
+        # Progress message
+        expectedProgressMessages = [f"Step {step} of {numberOfSteps}" for step in range(1, numberOfSteps + 1)]
+        self.assertGreaterEqual(len(progressMessages), 3)
+        for progressMessage in progressMessages:
+            self.assertIn(progressMessage, expectedProgressMessages)
+        self.assertEqual(progressMessages, sorted(progressMessages, key=expectedProgressMessages.index))
+
+        # Elapsed time is only measured if the module is executed in a separate process
+        if cliNode.GetModuleType() == "CommandLineModule":
+            self.assertGreaterEqual(len(elapsedTimes), 3)
+            self.assertEqual(elapsedTimes, sorted(elapsedTimes))
+            self.assertGreater(elapsedTimes[-1], 1.0)
+            # Elapsed time is still displayed after completion
+            self.assertIsNotNone(re.search(r"\(([0-9.]+)s\)", statusLabel.text))
+
+        # After completion, progress is complete and the status is displayed
+        self.assertEqual(progressBar.maximum, 100)
+        self.assertEqual(progressBar.value, 100)
+        self.assertIn(cliNode.GetStatusString(), statusLabel.text)
+
+        progressBarWidget.setCommandLineModuleNode(None)
+        progressBarWidget.deleteLater()
+        slicer.mrmlScene.RemoveNode(cliNode)
+
+    def test_CLICancelNodeNotInSceneWhileRunning(self):
+        self._testCLICancelNodeNotInScene(waitUntilRunning=True)
+
+    def test_CLICancelNodeNotInSceneBeforeStart(self):
+        self._testCLICancelNodeNotInScene(waitUntilRunning=False)
+
+    def _testCLICancelNodeNotInScene(self, waitUntilRunning):
+        self.delayDisplay("Testing cancelling the execution of a CLI node that is not in the scene, waitUntilRunning=%s" % waitUntilRunning)
+
+        tempFile = qt.QTemporaryFile("CLIEventTest-outputFile-XXXXXX")
+        self.assertTrue(tempFile.open())
+
+        # The execution would take 10 minutes
+        parameters = {}
+        parameters["InputValue1"] = 1
+        parameters["InputValue2"] = 2
+        parameters["OperationType"] = "Addition"
+        parameters["OutputFile"] = tempFile.fileName()
+        parameters["ProgressSteps"] = 1200
+        parameters["ProgressStepDelayMs"] = 500
+
+        cliModule = slicer.modules.cli4test
+        cliNode = cliModule.logic().CreateNode()
+        # CreateNode() returns a new object that the caller owns, but the Python wrapper is not aware of this
+        # and it adds its own reference
+        cliNode.UnRegister(None)
+        self.assertIsNone(cliNode.GetScene())
+
+        statusEvents = []
+        observerTag = cliNode.AddObserver(cliNode.StatusModifiedEvent, lambda caller, event: statusEvents.append(caller.GetStatus()))
+        self._stopWhenTestIsFinished(cliNode, observerTag)
+
+        timer = qt.QElapsedTimer()
+        blockingNode = None
+        if not waitUntilRunning:
+            # Executions are run one after the other, therefore the node is certainly not started
+            # while another module is running.
+            blockingNode = slicer.cli.run(cliModule, None, parameters, False)
+            self._stopWhenTestIsFinished(blockingNode)
+            timer.start()
+            while blockingNode.GetStatus() != blockingNode.Running:
+                self.assertLess(timer.elapsed(), 30000, "Blocking CLI module has not started")
+                slicer.app.processEvents()
+
+        slicer.cli.run(cliModule, cliNode, parameters, False)
+        timer.start()
+        while waitUntilRunning and (cliNode.GetStatus() != cliNode.Running or cliNode.GetProgress() == 0):
+            self.assertLess(timer.elapsed(), 30000, "CLI module has not started")
+            slicer.app.processEvents()
+
+        # The logic observes the node (to notice the cancel request) only until the execution is finished
+        eventBroker = slicer.vtkEventBroker.GetInstance()
+        self.assertTrue(eventBroker.GetObservationExist(cliNode, vtk.vtkCommand.ModifiedEvent, cliModule.logic()))
+
+        cliNode.Cancel()
+        timer.start()
+        while cliNode.IsBusy():
+            self.assertLess(timer.elapsed(), 30000, "CLI module has not been cancelled")
+            slicer.app.processEvents()
+        # Status events are invoked with a delay
+        timer.start()
+        while timer.elapsed() < 500:
+            slicer.app.processEvents()
+        cliNode.RemoveObserver(observerTag)
+        self.assertFalse(eventBroker.GetObservationExist(cliNode, vtk.vtkCommand.ModifiedEvent, cliModule.logic()))
+
+        print(f"Status events: {statusEvents}")
+        self.assertEqual(cliNode.GetStatus(), cliNode.Cancelled)
+        if waitUntilRunning:
+            self.assertEqual(statusEvents, [cliNode.Scheduled, cliNode.Running, cliNode.Cancelling, cliNode.Cancelled])
+        else:
+            # The execution was not started
+            self.assertEqual(statusEvents, [cliNode.Scheduled, cliNode.Cancelling, cliNode.Cancelled])
+            blockingNode.Cancel()
+            timer.start()
+            while blockingNode.IsBusy():
+                self.assertLess(timer.elapsed(), 30000, "Blocking CLI module has not been cancelled")
+                slicer.app.processEvents()
+            slicer.mrmlScene.RemoveNode(blockingNode)
+
+    def test_CLIExecutionsWithSameInput(self):
+        self.delayDisplay("Testing executions that use the same input node")
+
+        # The input node is passed to the module in a file. Input files of an execution are written when the execution
+        # is requested (when previous executions may be still running), and each execution deletes its files when it is
+        # finished, therefore each execution must use its own files.
+        tableNode = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLTableNode")
+        column = tableNode.AddColumn()
+        column.SetName("Values")
+        tableNode.AddEmptyRow()
+        tableNode.SetCellText(0, 0, "1")
+
+        cliModule = slicer.modules.cli4test
+        tempFiles = []
+        cliNodes = []
+        outputTableNodes = []
+        for _ in range(3):
+            tempFile = qt.QTemporaryFile("CLIEventTest-outputFile-XXXXXX")
+            self.assertTrue(tempFile.open())
+            tempFiles.append(tempFile)
+            parameters = {}
+            parameters["InputValue1"] = 1
+            parameters["InputValue2"] = 2
+            parameters["OperationType"] = "Addition"
+            parameters["OutputFile"] = tempFile.fileName()
+            parameters["InputTable"] = tableNode
+            # The module copies the input table to the output table
+            outputTableNodes.append(slicer.mrmlScene.AddNewNodeByClass("vtkMRMLTableNode"))
+            parameters["OutputTable"] = outputTableNodes[-1]
+            # The module reads the input after the progress steps
+            parameters["ProgressSteps"] = 4
+            parameters["ProgressStepDelayMs"] = 250
+            cliNodes.append(slicer.cli.run(cliModule, None, parameters, False))
+
+        timer = qt.QElapsedTimer()
+        timer.start()
+        while any(cliNode.IsBusy() for cliNode in cliNodes):
+            self.assertLess(timer.elapsed(), 60000, "CLI modules have not been completed")
+            slicer.app.processEvents()
+
+        # Results are loaded with a delay
+        timer.start()
+        while timer.elapsed() < 500:
+            slicer.app.processEvents()
+
+        for cliNode, outputTableNode in zip(cliNodes, outputTableNodes, strict=True):
+            self.assertEqual(cliNode.GetStatus(), cliNode.Completed, cliNode.GetErrorText())
+            self.assertEqual(outputTableNode.GetNumberOfRows(), 1)
+            self.assertEqual(outputTableNode.GetCellText(0, 0), "1")
+            slicer.mrmlScene.RemoveNode(cliNode)
+            slicer.mrmlScene.RemoveNode(outputTableNode)
+        slicer.mrmlScene.RemoveNode(tableNode)

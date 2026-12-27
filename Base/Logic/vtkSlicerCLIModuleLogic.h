@@ -24,9 +24,14 @@ class ModuleParameter;
 // MRML include
 #include "vtkMRMLScene.h"
 class vtkMRMLModelHierarchyNode;
-class MRMLIDMap;
+class vtkSlicerCLIExecution;
+
+// VTK includes
+#include <vtkSmartPointer.h>
 
 // STL includes
+#include <map>
+#include <set>
 #include <string>
 
 #include "vtkSlicerBaseLogic.h"
@@ -104,8 +109,9 @@ public:
   int GetRedirectModuleStreams() const;
 
   /// Schedules the command line module to run.
-  /// The CLI is scheduled to be run in a separate thread. This methods
-  /// is non blocking and returns immediately.
+  /// The CLI is scheduled to be run in a separate thread. This method
+  /// prepares the execution (it writes the input data to files) and then it returns,
+  /// without waiting for the module to be executed.
   /// If \a updateDisplay is 'true' the selection node will be updated with the
   /// the created nodes, which would automatically select the created nodes
   /// in the node selectors.
@@ -120,6 +126,16 @@ public:
   void ApplyAndWait(vtkMRMLCommandLineModuleNode* node, bool updateDisplay = true);
 
   void KillProcesses();
+
+  /// Callback that finishes an execution in the main thread: requests loading of the results of the module
+  /// into the scene. Client data is the execution (vtkSlicerCLIExecution).
+  /// \note It is called by vtkSlicerCLIExecution, it is not intended to be used by other classes.
+  static void FinishExecutionCallback(vtkObject* caller, unsigned long eid, void* clientData, void* callData);
+
+  /// Start/stop rescheduling events of the output nodes that are invoked in the current thread to the main thread.
+  /// It is used while an in-process module is running.
+  /// \note It is called by vtkSlicerCLIExecution, it is not intended to be used by other classes.
+  void RescheduleEventsFromCurrentThread(bool reschedule);
 
   //   void LazyEvaluateModuleTarget(ModuleDescription& moduleDescriptionObject);
   //   void LazyEvaluateModuleTarget(vtkMRMLCommandLineModuleNode* node)
@@ -142,19 +158,19 @@ protected:
                                          const std::string& type,
                                          const std::string& name,
                                          const std::vector<std::string>& extensions,
-                                         CommandLineModuleType commandType);
-  std::string ConstructTemporarySceneFileName(vtkMRMLScene* scene);
+                                         CommandLineModuleType commandType,
+                                         const std::string& executionTag = "");
+  std::string ConstructTemporarySceneFileName(vtkMRMLScene* scene, const std::string& executionTag = "");
   std::string FindHiddenNodeID(const ModuleDescription& d, const ModuleParameter& p);
 
-  // The method that runs the command line module
-  void ApplyTask(void* clientdata);
+  /// Prepare execution of the module: write the input data to files and build the command line.
+  /// It must be called in the main thread, because it uses the scene and the nodes.
+  /// Returns nullptr if the module cannot be executed.
+  vtkSmartPointer<vtkSlicerCLIExecution> PrepareExecution(vtkMRMLCommandLineModuleNode* node);
 
-  // Communicate progress back to the node
-  static void ProgressCallback(void*);
-
-  /// Remove progress reporting information from process output
-  /// (XML data elements, such as filter-progress, filter-stage-progress, filter-name, filter-comment)
-  static void RemoveProgressInfoFromProcessOutput(std::string& text);
+  /// Request loading of the results of the module into the scene.
+  /// It must be called in the main thread, after the execution is completed.
+  void FinishExecution(vtkSlicerCLIExecution* execution);
 
   /// Return true if the commandlinemodule node can update the
   /// selection node with the outputs of the CLI
@@ -172,7 +188,11 @@ protected:
   // Add a model hierarchy node and all its descendants to a scene (miniscene to sent to a CLI).
   // The mapping of ids from the original scene to the mini scene is put in (added to) sceneToMiniSceneMap.
   // Any files that will be created by writing out the miniscene are added to filesToDelete (i.e. models)
-  void AddCompleteModelHierarchyToMiniScene(vtkMRMLScene*, vtkMRMLModelHierarchyNode*, MRMLIDMap* sceneToMiniSceneMap, std::set<std::string>& filesToDelete);
+  void AddCompleteModelHierarchyToMiniScene(vtkMRMLScene*,
+                                            vtkMRMLModelHierarchyNode*,
+                                            std::map<std::string, std::string>* sceneToMiniSceneMap,
+                                            std::set<std::string>& filesToDelete,
+                                            const std::string& executionTag);
 
   int GetCoordinateSystemFromString(const char* coordinateSystemStr) const;
 
