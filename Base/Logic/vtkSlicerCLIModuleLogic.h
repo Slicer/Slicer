@@ -115,6 +115,8 @@ public:
   /// If \a updateDisplay is 'true' the selection node will be updated with the
   /// the created nodes, which would automatically select the created nodes
   /// in the node selectors.
+  /// If the node is still being executed then that execution is cancelled
+  /// (the node status is set to Cancelled) and then the module is executed again.
   void Apply(vtkMRMLCommandLineModuleNode* node, bool updateDisplay = true);
 
   /// Don't start the CLI in a separate thread, but run it in the main thread.
@@ -123,6 +125,8 @@ public:
   /// If \a updateDisplay is 'true' the selection node will be updated with the
   /// the created nodes, which would automatically select the created nodes
   /// in the node selectors.
+  /// If the node is still being executed then that execution is cancelled first
+  /// (this method waits until it is stopped).
   void ApplyAndWait(vtkMRMLCommandLineModuleNode* node, bool updateDisplay = true);
 
   void KillProcesses();

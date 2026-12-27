@@ -113,9 +113,12 @@ class CLIEventTestTest(ScriptedLoadableModuleTest):
         self.test_SubjectHierarchyReference()
         self.test_CLIProgressBarDetails()
         self.test_CLIProgressBarProgress()
+        self.test_CLIReapplyWhileRunningAsynchronous()
+        self.test_CLIReapplyWhileRunningSynchronous()
         self.test_CLICancelNodeNotInSceneWhileRunning()
         self.test_CLICancelNodeNotInSceneBeforeStart()
         self.test_CLIExecutionsWithSameInput()
+        self.test_CLIReapplyResults()
 
     # Testing a the status event on a normal execution
     def test_CLIStatusEventTestSynchronous(self):
@@ -392,6 +395,66 @@ class CLIEventTestTest(ScriptedLoadableModuleTest):
         progressBarWidget.deleteLater()
         slicer.mrmlScene.RemoveNode(cliNode)
 
+    def test_CLIReapplyWhileRunningAsynchronous(self):
+        self._testCLIReapplyWhileRunning(wait_for_completion=False)
+
+    def test_CLIReapplyWhileRunningSynchronous(self):
+        self._testCLIReapplyWhileRunning(wait_for_completion=True)
+
+    def _testCLIReapplyWhileRunning(self, wait_for_completion):
+        self.delayDisplay("Testing running a CLI again while it is still running, wait_for_completion=%s" % wait_for_completion)
+
+        tempFile = qt.QTemporaryFile("CLIEventTest-outputFile-XXXXXX")
+        self.assertTrue(tempFile.open())
+
+        # The first execution would take 10 minutes
+        parameters = {}
+        parameters["InputValue1"] = 1
+        parameters["InputValue2"] = 2
+        parameters["OperationType"] = "Addition"
+        parameters["OutputFile"] = tempFile.fileName()
+        parameters["ProgressSteps"] = 1200
+        parameters["ProgressStepDelayMs"] = 500
+
+        cliModule = slicer.modules.cli4test
+        cliNode = slicer.cli.createNode(cliModule)
+
+        statusEvents = []
+        observerTag = cliNode.AddObserver(cliNode.StatusModifiedEvent, lambda caller, event: statusEvents.append(caller.GetStatus()))
+        self._stopWhenTestIsFinished(cliNode, observerTag)
+
+        slicer.cli.run(cliModule, cliNode, parameters, False)
+        timer = qt.QElapsedTimer()
+        timer.start()
+        while cliNode.GetStatus() != cliNode.Running or cliNode.GetProgress() == 0:
+            self.assertLess(timer.elapsed(), 30000, "CLI module has not started")
+            slicer.app.processEvents()
+
+        # Run it again with different parameters: the first execution must be cancelled
+        slicer.cli.run(cliModule, cliNode, {"InputValue1": 5, "ProgressSteps": 2, "ProgressStepDelayMs": 100}, wait_for_completion)
+        timer.start()
+        while cliNode.IsBusy():
+            self.assertLess(timer.elapsed(), 30000, "CLI module has not completed")
+            slicer.app.processEvents()
+        # Give the cancelled execution a chance to update the node (it must not)
+        timer.start()
+        while timer.elapsed() < 1000:
+            slicer.app.processEvents()
+        cliNode.RemoveObserver(observerTag)
+
+        print(f"Status events: {statusEvents}")
+        self.assertEqual(cliNode.GetStatus(), cliNode.Completed)
+        # Running and Completing events are ignored (they may or may not be fired)
+        statusEvents = [status for status in statusEvents if status not in [cliNode.Running, cliNode.Completing]]
+        expectedEvents = [cliNode.Scheduled, cliNode.Cancelled]
+        if not wait_for_completion:
+            expectedEvents.append(cliNode.Scheduled)
+        expectedEvents.append(cliNode.Completed)
+        self.assertEqual(statusEvents, expectedEvents)
+        # Result of the second execution
+        with open(tempFile.fileName()) as outputFile:
+            self.assertEqual(float(outputFile.read().strip()), 7.0)
+
     def test_CLICancelNodeNotInSceneWhileRunning(self):
         self._testCLICancelNodeNotInScene(waitUntilRunning=True)
 
@@ -505,6 +568,8 @@ class CLIEventTestTest(ScriptedLoadableModuleTest):
             parameters["ProgressSteps"] = 4
             parameters["ProgressStepDelayMs"] = 250
             cliNodes.append(slicer.cli.run(cliModule, None, parameters, False))
+        # Apply the last node again: its previous execution is cancelled and it deletes its files
+        slicer.cli.run(cliModule, cliNodes[-1], parameters, False)
 
         timer = qt.QElapsedTimer()
         timer.start()
@@ -524,3 +589,71 @@ class CLIEventTestTest(ScriptedLoadableModuleTest):
             slicer.mrmlScene.RemoveNode(cliNode)
             slicer.mrmlScene.RemoveNode(outputTableNode)
         slicer.mrmlScene.RemoveNode(tableNode)
+
+    def test_CLIReapplyResults(self):
+        self.delayDisplay("Testing that the output is the result of the last execution when a CLI is applied again")
+
+        inputTableNode = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLTableNode")
+        column = inputTableNode.AddColumn()
+        column.SetName("Values")
+        inputTableNode.AddEmptyRow()
+        outputTableNode = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLTableNode")
+
+        tempFile = qt.QTemporaryFile("CLIEventTest-outputFile-XXXXXX")
+        self.assertTrue(tempFile.open())
+
+        # The module copies the input table to the output table
+        parameters = {}
+        parameters["InputValue1"] = 1
+        parameters["InputValue2"] = 2
+        parameters["OperationType"] = "Addition"
+        parameters["OutputFile"] = tempFile.fileName()
+        parameters["InputTable"] = inputTableNode
+        parameters["OutputTable"] = outputTableNode
+        parameters["ProgressSteps"] = 4
+        parameters["ProgressStepDelayMs"] = 250
+
+        cliModule = slicer.modules.cli4test
+        timer = qt.QElapsedTimer()
+
+        def waitForCompletion(cliNode):
+            timer.start()
+            while cliNode.IsBusy():
+                self.assertLess(timer.elapsed(), 30000, "CLI module has not been completed")
+                slicer.app.processEvents()
+            # Results are loaded with a delay
+            timer.start()
+            while timer.elapsed() < 500:
+                slicer.app.processEvents()
+
+        # Apply again while the module is running
+        inputTableNode.SetCellText(0, 0, "first")
+        cliNode = slicer.cli.run(cliModule, None, parameters, False)
+        timer.start()
+        while cliNode.GetStatus() != cliNode.Running:
+            self.assertLess(timer.elapsed(), 30000, "CLI module has not started")
+            slicer.app.processEvents()
+        inputTableNode.SetCellText(0, 0, "second")
+        slicer.cli.run(cliModule, cliNode, parameters, False)
+        waitForCompletion(cliNode)
+        self.assertEqual(cliNode.GetStatus(), cliNode.Completed, cliNode.GetErrorText())
+        self.assertEqual(outputTableNode.GetCellText(0, 0), "second")
+
+        # Apply again while results of the previous execution are being loaded
+        inputTableNode.SetCellText(0, 0, "third")
+        slicer.cli.run(cliModule, cliNode, parameters, False)
+        timer.start()
+        while cliNode.GetStatus() != cliNode.Completing and cliNode.IsBusy():
+            self.assertLess(timer.elapsed(), 30000, "CLI module has not been completed")
+            slicer.app.processEvents()
+        # Loading of the results may be completed before it is noticed here
+        print(f"Status when applied again: {cliNode.GetStatusString()}")
+        inputTableNode.SetCellText(0, 0, "fourth")
+        slicer.cli.run(cliModule, cliNode, parameters, False)
+        waitForCompletion(cliNode)
+        self.assertEqual(cliNode.GetStatus(), cliNode.Completed, cliNode.GetErrorText())
+        self.assertEqual(outputTableNode.GetCellText(0, 0), "fourth")
+
+        slicer.mrmlScene.RemoveNode(cliNode)
+        slicer.mrmlScene.RemoveNode(inputTableNode)
+        slicer.mrmlScene.RemoveNode(outputTableNode)

@@ -178,8 +178,35 @@ public:
 
   /// Executions of this logic that are not finished yet. It is only used in the main thread.
   /// An execution that will not be run is removed immediately, a running execution is removed
-  /// when it is finished in the main thread.
+  /// when it is finished in the main thread (it may be superseded by then).
   std::vector<vtkSmartPointer<vtkSlicerCLIExecution>> Executions;
+
+  /// Cancel the previous execution of the node, if it is not finished yet.
+  /// The previous execution will not update the node anymore.
+  void CancelPreviousExecution(vtkMRMLCommandLineModuleNode* node, bool wait)
+  {
+    // Copy the list, because it may be changed while waiting
+    std::vector<vtkSmartPointer<vtkSlicerCLIExecution>> executions = this->Executions;
+    for (vtkSlicerCLIExecution* previousExecution : executions)
+    {
+      if (previousExecution->GetNode() != node || previousExecution->IsSuperseded())
+      {
+        continue;
+      }
+      previousExecution->SetSuperseded(true);
+      if (previousExecution->Cancel(wait))
+      {
+        // It will not be run
+        this->RemoveExecution(previousExecution);
+      }
+    }
+    // Results of the previous execution may be still being loaded: completion of that must not change the node status
+    this->LastRequests.erase(std::remove_if(this->LastRequests.begin(), this->LastRequests.end(), FindRequest(node)), this->LastRequests.end());
+    if (node->IsBusy())
+    {
+      node->SetStatus(vtkMRMLCommandLineModuleNode::Cancelled);
+    }
+  }
 
   /// The execution is finished or it will not be run.
   void RemoveExecution(vtkSlicerCLIExecution* execution)
@@ -336,7 +363,10 @@ vtkSlicerCLIModuleLogic::~vtkSlicerCLIModuleLogic()
   }
   for (vtkSlicerCLIExecution* execution : notStartedExecutions)
   {
-    execution->GetNode()->SetStatus(vtkMRMLCommandLineModuleNode::Cancelled);
+    if (!execution->IsSuperseded())
+    {
+      execution->GetNode()->SetStatus(vtkMRMLCommandLineModuleNode::Cancelled);
+    }
   }
   // Nodes may still have this callback as observer
   this->Internal->RescheduleCallback->SetCLIModuleLogic(nullptr);
@@ -699,6 +729,9 @@ void vtkSlicerCLIModuleLogic::ApplyAndWait(vtkMRMLCommandLineModuleNode* node, b
   // Just execute and wait.
   node->SetAttribute("UpdateDisplay", updateDisplay ? "true" : "false");
 
+  // If the node is still being executed then that execution is cancelled first
+  this->Internal->CancelPreviousExecution(node, /*wait=*/true);
+
   vtkSmartPointer<vtkSlicerCLIExecution> execution = this->PrepareExecution(node);
   if (execution)
   {
@@ -734,6 +767,10 @@ void vtkSlicerCLIModuleLogic::KillProcesses()
 void vtkSlicerCLIModuleLogic::Apply(vtkMRMLCommandLineModuleNode* node, bool updateDisplay)
 {
   node->SetAttribute("UpdateDisplay", updateDisplay ? "true" : "false");
+
+  // If the node is still being executed then that execution is cancelled first. There is no need to wait for it,
+  // because executions are run one after the other.
+  this->Internal->CancelPreviousExecution(node, /*wait=*/false);
 
   // Prepare execution of the module (write input data to files, etc.). It is done here, in the main thread,
   // because it uses the scene and nodes that must not be accessed while they may be modified.
@@ -774,6 +811,11 @@ void vtkSlicerCLIModuleLogic::FinishExecutionCallback(vtkObject* vtkNotUsed(call
   if (execution->GetLogic())
   {
     execution->GetLogic()->Internal->RemoveExecution(execution);
+  }
+  if (execution->IsSuperseded())
+  {
+    // The node belongs to a newer execution
+    return;
   }
   if (!execution->GetLogic())
   {
@@ -2164,7 +2206,7 @@ void vtkSlicerCLIModuleLogic::ProcessMRMLNodesEvents(vtkObject* caller, unsigned
     std::vector<vtkSmartPointer<vtkSlicerCLIExecution>> notStartedExecutions;
     for (vtkSlicerCLIExecution* execution : this->Internal->Executions)
     {
-      if (execution->GetNode() != cliNode)
+      if (execution->GetNode() != cliNode || execution->IsSuperseded())
       {
         continue;
       }

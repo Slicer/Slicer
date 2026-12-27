@@ -175,6 +175,11 @@ void vtkSlicerCLIExecution::SetErrorText(const std::string& text)
 //----------------------------------------------------------------------------
 void vtkSlicerCLIExecution::RequestNodeModified()
 {
+  if (this->Superseded)
+  {
+    // The node belongs to a newer execution
+    return;
+  }
   bool requestCopy = false;
   {
     std::lock_guard<std::mutex> lock(this->ReportedLock);
@@ -238,6 +243,11 @@ void vtkSlicerCLIExecution::CopyToNodeCallback(vtkObject* vtkNotUsed(caller), un
   vtkMRMLCommandLineModuleNode* node = self->Node;
   std::lock_guard<std::mutex> lock(self->ReportedLock);
   self->CopyToNodeRequested = false;
+  if (self->Superseded)
+  {
+    // The node belongs to a newer execution
+    return;
+  }
   // If cancel has been requested since the execution was started then do not hide the request
   if (self->NodeStatusReported && !(node->GetStatus() == vtkMRMLCommandLineModuleNode::Cancelling && self->ReportedNodeStatus == vtkMRMLCommandLineModuleNode::Running))
   {
