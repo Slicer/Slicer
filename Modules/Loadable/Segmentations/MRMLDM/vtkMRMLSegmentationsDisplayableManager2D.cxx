@@ -503,6 +503,12 @@ void vtkMRMLSegmentationsDisplayableManager2D::vtkInternal::UpdateDisplayableTra
 //---------------------------------------------------------------------------
 void vtkMRMLSegmentationsDisplayableManager2D::vtkInternal::RemoveDisplayNode(vtkMRMLSegmentationDisplayNode* displayNode)
 {
+  // The display node may be deleted after it is removed from the scene,
+  // therefore it must not remain in the list of display nodes of the segmentation node.
+  for (auto& segmentationToDisplayNodes : this->SegmentationToDisplayNodes)
+  {
+    segmentationToDisplayNodes.second.erase(displayNode);
+  }
   PipelinesCacheType::iterator pipelinesIter = this->DisplayPipelines.find(displayNode);
   if (pipelinesIter == this->DisplayPipelines.end())
   {
