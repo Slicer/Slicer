@@ -880,6 +880,11 @@ void vtkMRMLSegmentationNode::RemoveBinaryLabelmapRepresentation()
 //---------------------------------------------------------------------------
 bool vtkMRMLSegmentationNode::GetBinaryLabelmapRepresentation(const std::string segmentId, vtkOrientedImageData* outputBinaryLabelmap)
 {
+  if (!outputBinaryLabelmap)
+  {
+    vtkErrorMacro("GetBinaryLabelmapRepresentation: Invalid output binary labelmap");
+    return false;
+  }
   if (!this->Segmentation)
   {
     vtkErrorMacro("GetBinaryLabelmapRepresentation: Invalid segmentation");
@@ -954,6 +959,11 @@ void vtkMRMLSegmentationNode::RemoveClosedSurfaceRepresentation()
 //---------------------------------------------------------------------------
 bool vtkMRMLSegmentationNode::GetClosedSurfaceRepresentation(const std::string segmentId, vtkPolyData* outputClosedSurface)
 {
+  if (!outputClosedSurface)
+  {
+    vtkErrorMacro("GetClosedSurfaceRepresentation: Invalid output closed surface");
+    return false;
+  }
   if (!this->Segmentation)
   {
     vtkErrorMacro("GetClosedSurfaceRepresentation: Invalid segmentation");
