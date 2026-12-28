@@ -1537,6 +1537,11 @@ vtkMRMLNode* vtkMRMLLayoutLogic::CreateViewFromAttributes(const ViewAttributes& 
   }
   const std::string& className = it->second;
   vtkMRMLNode* node = this->GetMRMLScene()->CreateNodeByClass(className.c_str());
+  if (!node)
+  {
+    vtkErrorMacro("CreateViewFromAttributes: failed to create view node of class " << className);
+    return nullptr;
+  }
   it = attributes.find(std::string("type"));
   if (it != end)
   {
@@ -1909,8 +1914,10 @@ void vtkMRMLLayoutLogic::CreateMissingViews(vtkXMLDataElement* layoutRootElement
     viewNode = this->CreateViewFromAttributes(attributes);
     if (!viewNode)
     {
+      // For example, the layout description refers to a view node class that is not registered in the scene.
       vtkWarningMacro("Can't find node for element: " << viewElement->GetName());
       viewElement->PrintXML(std::cerr, vtkIndent(0));
+      continue;
     }
     // New View, apply the "default" properties for the layout.
     ViewProperties properties = this->GetViewElementProperties(viewElement);
