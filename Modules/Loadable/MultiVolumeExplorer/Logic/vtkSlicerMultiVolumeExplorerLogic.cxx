@@ -205,7 +205,14 @@ int vtkSlicerMultiVolumeExplorerLogic::ProcessDICOMSeries(std::string dir, std::
     return EXIT_FAILURE;
   }
 
+  // The reader stores one metadata dictionary for each file that it has read.
+  // The loop below relies on this, as it uses the same index for both lists.
   ReaderType::DictionaryArrayRawPointer inputDict = reader->GetMetaDataDictionaryArray();
+  if (inputDict->size() != filenames.size())
+  {
+    std::cerr << "Number of metadata dictionaries (" << inputDict->size() << ") does not match the number of files (" << filenames.size() << ")" << std::endl;
+    return -1;
+  }
   int nSlices = filenames.size();
   // std::string sortTag = "0018|1060"; // DCE GE: trigger time
   std::string sortTag = dcmTag;
