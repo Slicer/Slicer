@@ -1,7 +1,6 @@
 docutils
-linkify-it-py
 lxml>=6.1.0
-myst-parser
+myst-parser[linkify]
 pygments>=2.20.0
 # Workaround for readthedocs bug (https://github.com/readthedocs/sphinx_rtd_theme/issues/1343)
 sphinx>=5.0,!=5.2.0.post0
