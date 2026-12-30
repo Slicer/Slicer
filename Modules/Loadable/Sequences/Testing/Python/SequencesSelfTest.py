@@ -74,6 +74,7 @@ class SequencesSelfTestTest(ScriptedLoadableModuleTest):
         self.section_LoadNiftiVolumeSequence()
         self.section_LoadLeftHandedVolumeSequence()
         self.section_LoadMultiFrameImagesAsSequence()
+        self.section_SynchronizedNodesTable()
         self.delayDisplay("Test passed")
 
     # ------------------------------------------------------------------------------
@@ -443,3 +444,148 @@ class SequencesSelfTestTest(ScriptedLoadableModuleTest):
             self.assertNotEqual(ioManager.fileType(filePath), "SequenceFile", filePath)
 
         self.delayDisplay("Test passed for loading 4D images as sequences")
+
+    # ------------------------------------------------------------------------------
+    def section_SynchronizedNodesTable(self):
+        """Test that the synchronized nodes table of the Sequences module is always up-to-date."""
+
+        self.delayDisplay("Test synchronized nodes table")
+
+        # Columns of the synchronized nodes table
+        nameColumn = 0
+        proxyColumn = 1
+        playbackColumn = 2
+        recordingColumn = 3
+        overwriteProxyNameColumn = 4
+        saveChangesColumn = 5
+
+        slicer.mrmlScene.Clear(0)
+        sequencesLogic = slicer.modules.sequences.logic()
+        originalModuleName = slicer.util.selectedModule()
+
+        def createSequence(name, numberOfItems=5):
+            sequenceNode = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLSequenceNode", name)
+            for itemIndex in range(numberOfItems):
+                transformNode = slicer.vtkMRMLLinearTransformNode()
+                sequenceNode.SetDataNodeAtValue(transformNode, str(itemIndex))
+            return sequenceNode
+
+        browserNode = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLSequenceBrowserNode", "TableTestBrowser")
+        sequenceNodes = [createSequence("TableTestSequence1"), createSequence("TableTestSequence2")]
+        for sequenceNode in sequenceNodes:
+            sequencesLogic.AddSynchronizedNode(sequenceNode, None, browserNode)
+
+        slicer.util.selectModule("Sequences")
+        sequencesWidget = slicer.modules.sequences.widgetRepresentation()
+        sequencesWidget.setActiveBrowserNode(browserNode)
+        table = slicer.util.findChild(sequencesWidget, "tableWidget_SynchronizedSequenceNodes")
+
+        def checkTable(description):
+            slicer.app.processEvents()
+            synchronizedNodes = vtk.vtkCollection()
+            browserNode.GetSynchronizedSequenceNodes(synchronizedNodes, True)
+            self.assertEqual(table.rowCount, synchronizedNodes.GetNumberOfItems(), description)
+            for row in range(table.rowCount):
+                sequenceNode = synchronizedNodes.GetItemAsObject(row)
+                rowDescription = f"{description} (row {row})"
+                self.assertEqual(table.item(row, nameColumn).text(), sequenceNode.GetName(), rowDescription)
+                proxyNodeSelector = table.cellWidget(row, proxyColumn)
+                self.assertEqual(proxyNodeSelector.property("MRMLNodeID"), sequenceNode.GetID(), rowDescription)
+                self.assertEqual(proxyNodeSelector.currentNode(), browserNode.GetProxyNode(sequenceNode), rowDescription)
+                self.assertEqual(table.cellWidget(row, playbackColumn).checked, browserNode.GetPlayback(sequenceNode), rowDescription)
+                self.assertEqual(table.cellWidget(row, recordingColumn).checked, browserNode.GetRecording(sequenceNode), rowDescription)
+                self.assertEqual(table.cellWidget(row, overwriteProxyNameColumn).checked, browserNode.GetOverwriteProxyName(sequenceNode), rowDescription)
+                self.assertEqual(table.cellWidget(row, saveChangesColumn).checked, browserNode.GetSaveChanges(sequenceNode), rowDescription)
+
+        checkTable("after browser node is selected")
+        self.assertEqual(table.rowCount, 2)
+
+        # Changes while the module is shown
+        sequenceNodes[1].SetName("TableTestSequence2Renamed")
+        checkTable("after sequence node is renamed")
+        browserNode.SetPlayback(sequenceNodes[1], False)
+        browserNode.SetRecording(sequenceNodes[0], True)
+        browserNode.SetOverwriteProxyName(sequenceNodes[0], True)
+        browserNode.SetSaveChanges(sequenceNodes[1], True)
+        checkTable("after sequence node properties are changed")
+        browserNode.SetPlayback(sequenceNodes[1], True)
+        replacementProxyNode = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLLinearTransformNode", "TableTestReplacementProxy")
+        sequencesLogic.AddSynchronizedNode(sequenceNodes[1], replacementProxyNode, browserNode)
+        checkTable("after proxy node is changed")
+
+        # Changes during replay and recording. Rows must not be recreated when only their content is changed
+        # (it would be slow, and selection and keyboard focus in the table would be lost).
+        for row in range(table.rowCount):
+            table.cellWidget(row, proxyColumn).setProperty("SequencesSelfTestRowIndex", row)
+        browserNode.SetPlaybackActive(True)
+        browserNode.SelectNextItem()
+        sequenceNodes[0].SetName("TableTestSequence1RenamedDuringReplay")
+        browserNode.SetSaveChanges(sequenceNodes[0], True)
+        checkTable("during replay")
+        browserNode.SetPlaybackActive(False)
+        browserNode.SetRecordingSamplingMode(slicer.vtkMRMLSequenceBrowserNode.SamplingAll)  # record all changes
+        browserNode.SetRecordingActive(True)
+        recordedProxyNode = browserNode.GetProxyNode(sequenceNodes[0])
+        matrix = vtk.vtkMatrix4x4()
+        matrix.SetElement(0, 3, 10.0)
+        recordedProxyNode.SetMatrixTransformToParent(matrix)
+        sequenceNodes[1].SetName("TableTestSequence2RenamedDuringRecording")
+        checkTable("during recording")
+        browserNode.SetRecordingActive(False)
+        # Record a single item
+        numberOfItemsBeforeRecording = sequenceNodes[0].GetNumberOfDataNodes()
+        browserNode.SaveProxyNodesState()
+        self.assertEqual(sequenceNodes[0].GetNumberOfDataNodes(), numberOfItemsBeforeRecording + 1)
+        checkTable("after recording")
+        for row in range(table.rowCount):
+            self.assertEqual(table.cellWidget(row, proxyColumn).property("SequencesSelfTestRowIndex"), row, "table rows must not be recreated")
+
+        # Changes while another module is shown
+        slicer.util.selectModule("Data")
+        slicer.app.processEvents()
+        sequenceNodes.append(createSequence("TableTestSequence3"))
+        sequencesLogic.AddSynchronizedNode(sequenceNodes[2], None, browserNode)
+        sequenceNodes[0].SetName("TableTestSequence1RenamedInOtherModule")
+        browserNode.SetRecording(sequenceNodes[1], not browserNode.GetRecording(sequenceNodes[1]))
+        # Deleting a proxy node must not add or change any sequence node
+        numberOfSequenceNodes = slicer.mrmlScene.GetNumberOfNodesByClass("vtkMRMLSequenceNode")
+        slicer.mrmlScene.RemoveNode(replacementProxyNode)
+        slicer.app.processEvents()
+        self.assertEqual(slicer.mrmlScene.GetNumberOfNodesByClass("vtkMRMLSequenceNode"), numberOfSequenceNodes)
+        slicer.util.selectModule("Sequences")
+        checkTable("after changes were made while another module was shown")
+        self.assertEqual(table.rowCount, 3)
+
+        # Remove sequence nodes
+        browserNode.RemoveSynchronizedSequenceNode(sequenceNodes[2].GetID())
+        checkTable("after sequence node is removed from the browser node")
+        self.assertEqual(table.rowCount, 2)
+        slicer.mrmlScene.RemoveNode(sequenceNodes[1])
+        checkTable("after sequence node is removed from the scene")
+        self.assertEqual(table.rowCount, 1)
+
+        # Recording must not log an error if a sequence node has no proxy node.
+        # The proxy node is not created again automatically if playback is disabled for the sequence node.
+        sequenceNodeWithoutProxy = createSequence("TableTestSequenceWithoutProxy")
+        sequencesLogic.AddSynchronizedNode(sequenceNodeWithoutProxy, None, browserNode)
+        errorEvents = []
+        errorObserverTag = sequenceNodeWithoutProxy.AddObserver(vtk.vtkCommand.ErrorEvent, lambda caller, event: errorEvents.append(caller))
+        browserNode.SetRecording(sequenceNodeWithoutProxy, True)
+        browserNode.SetPlayback(sequenceNodeWithoutProxy, False)
+        checkTable("after sequence node is added")
+        # Delete the proxy node while another module is shown (if the node is deleted while it is selected
+        # in the table then a new proxy node is created)
+        slicer.util.selectModule("Data")
+        slicer.mrmlScene.RemoveNode(browserNode.GetProxyNode(sequenceNodeWithoutProxy))
+        slicer.app.processEvents()
+        self.assertIsNone(browserNode.GetProxyNode(sequenceNodeWithoutProxy))
+        numberOfItemsBeforeRecording = sequenceNodeWithoutProxy.GetNumberOfDataNodes()
+        browserNode.SaveProxyNodesState()
+        sequenceNodeWithoutProxy.RemoveObserver(errorObserverTag)
+        self.assertEqual(sequenceNodeWithoutProxy.GetNumberOfDataNodes(), numberOfItemsBeforeRecording)
+        self.assertEqual(len(errorEvents), 0)
+        slicer.util.selectModule("Sequences")
+        checkTable("after proxy node is deleted")
+
+        slicer.util.selectModule(originalModuleName)
+        self.delayDisplay("Test passed for synchronized nodes table")
