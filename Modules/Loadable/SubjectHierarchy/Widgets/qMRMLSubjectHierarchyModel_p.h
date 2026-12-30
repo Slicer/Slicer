@@ -144,6 +144,14 @@ public:
   // unreachable when browsing the model
   QList<QList<QStandardItem*>> Orphans;
 
+  // Notify views that items are moved in the model (subjectHierarchyItemsAboutToBeMoved and subjectHierarchyItemsMoved
+  // signals are emitted). Calls can be nested, signals are only emitted for the outermost calls.
+  void beginMoveItems();
+  void endMoveItems();
+  int MoveItemsDepth{ 0 };
+  // True if children of a removed item are taken out of the model and have not been added back yet
+  bool OrphanMoveInProgress{ false };
+
   // Map from subject hierarchy item to row.
   // It just stores the result of the latest lookup by \sa indexFromSubjectHierarchyItem,
   // not guaranteed to contain up-to-date information, should be just used as a search hint.

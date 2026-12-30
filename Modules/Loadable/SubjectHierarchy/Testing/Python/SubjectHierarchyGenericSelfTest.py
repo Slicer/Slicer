@@ -679,6 +679,113 @@ class SubjectHierarchyGenericSelfTestTest(ScriptedLoadableModuleTest):
         comboBox.setCurrentItem(0)
         self.assertEqual(comboBox.defaultText, comboBox.noneDisplay)
 
+        # Removing the current item
+        # None item is enabled: None must become the current item (and no other item must be selected temporarily)
+        # None item is not enabled: one of the remaining items becomes the current item
+        comboBoxWithoutNone = slicer.qMRMLSubjectHierarchyComboBox()
+        comboBoxWithoutNone.setMRMLScene(slicer.mrmlScene)
+        comboBoxWithoutNone.show()
+        currentItemChanges = []
+
+        def onCurrentItemChanged(itemID):
+            currentItemChanges.append(itemID)
+
+        comboBox.connect("currentItemChanged(vtkIdType)", onCurrentItemChanged)
+
+        removalTestFolderItemID = shNode.CreateFolderItem(shNode.GetSceneItemID(), "RemovalTestFolder")
+        removalTestNodes = []
+        for nodeIndex in range(4):
+            removalTestNode = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLModelNode", f"RemovalTestModel_{nodeIndex}")
+            shNode.SetItemParent(shNode.GetItemByDataNode(removalTestNode), removalTestFolderItemID)
+            removalTestNodes.append(removalTestNode)
+        slicer.app.processEvents()
+
+        comboBox.setCurrentItem(shNode.GetItemByDataNode(removalTestNodes[1]))
+        comboBoxWithoutNone.setCurrentItem(shNode.GetItemByDataNode(removalTestNodes[1]))
+        self.assertEqual(comboBox.currentItem(), shNode.GetItemByDataNode(removalTestNodes[1]))
+        self.assertEqual(comboBoxWithoutNone.currentItem(), shNode.GetItemByDataNode(removalTestNodes[1]))
+
+        # Removing an item that is not the current item does not change the current item
+        del currentItemChanges[:]
+        slicer.mrmlScene.RemoveNode(removalTestNodes[0])
+        slicer.app.processEvents()
+        self.assertEqual(comboBox.currentItem(), shNode.GetItemByDataNode(removalTestNodes[1]))
+        self.assertEqual(currentItemChanges, [])
+
+        # Removing the current item
+        slicer.mrmlScene.RemoveNode(removalTestNodes[1])
+        slicer.app.processEvents()
+        self.assertEqual(comboBox.currentItem(), 0)
+        self.assertIsNone(comboBox.currentNode())
+        self.assertEqual(comboBox.defaultText, comboBox.noneDisplay)
+        self.assertEqual(currentItemChanges, [0])
+        self.assertNotEqual(comboBoxWithoutNone.currentItem(), 0)
+
+        # Removing the parent of the current item
+        comboBox.setCurrentItem(shNode.GetItemByDataNode(removalTestNodes[2]))
+        self.assertEqual(comboBox.currentItem(), shNode.GetItemByDataNode(removalTestNodes[2]))
+        del currentItemChanges[:]
+        shNode.RemoveItem(removalTestFolderItemID, True, True)
+        slicer.app.processEvents()
+        self.assertEqual(comboBox.currentItem(), 0)
+        self.assertEqual(comboBox.defaultText, comboBox.noneDisplay)
+        self.assertEqual(currentItemChanges, [0])
+
+        # Moving the current item to another parent, and removing the parent of the current item without removing
+        # the current item (the current item is moved to a new parent): the current item must remain the current item
+        # and no current item change must be notified (not even temporarily)
+        for testedComboBox in [comboBox, comboBoxWithoutNone]:
+            testedItemChanges = []
+            testedComboBox.connect("currentItemChanged(vtkIdType)", lambda itemID, changes=testedItemChanges: changes.append(itemID))
+            keptFolderItemID = shNode.CreateFolderItem(shNode.GetSceneItemID(), "RemovalTestFolder")
+            keptNode = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLModelNode", "RemovalTestKeptModel")
+            keptItemID = shNode.GetItemByDataNode(keptNode)
+            slicer.app.processEvents()
+            testedComboBox.setCurrentItem(keptItemID)
+            self.assertEqual(testedComboBox.currentItem(), keptItemID)
+
+            del testedItemChanges[:]
+            shNode.SetItemParent(keptItemID, keptFolderItemID)
+            slicer.app.processEvents()
+            self.assertEqual(shNode.GetItemParent(keptItemID), keptFolderItemID)
+            self.assertEqual(testedComboBox.currentItem(), keptItemID)
+            self.assertEqual(testedItemChanges, [])
+
+            shNode.RemoveItem(keptFolderItemID, True, False)
+            slicer.app.processEvents()
+            self.assertEqual(shNode.GetItemParent(keptItemID), shNode.GetSceneItemID())
+            self.assertEqual(testedComboBox.currentItem(), keptItemID)
+            self.assertEqual(testedComboBox.currentNode(), keptNode)
+            self.assertEqual(testedComboBox.defaultText, "RemovalTestKeptModel")
+            self.assertEqual(testedItemChanges, [])
+
+            slicer.mrmlScene.RemoveNode(keptNode)
+            slicer.app.processEvents()
+
+        # An item can be selected again after the current item was removed
+        comboBox.setCurrentItem(markupsCurve1ItemID)
+        self.assertEqual(comboBox.currentItem(), markupsCurve1ItemID)
+        self.assertEqual(comboBox.defaultText, "MarkupsCurve_1")
+
+        # Batch processing (for example, loading of data) must not change the current item, not even temporarily
+        del currentItemChanges[:]
+        slicer.mrmlScene.StartState(slicer.vtkMRMLScene.BatchProcessState)
+        batchTestNode = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLModelNode", "BatchTestModel")
+        slicer.mrmlScene.EndState(slicer.vtkMRMLScene.BatchProcessState)
+        slicer.app.processEvents()
+        self.assertEqual(comboBox.currentItem(), markupsCurve1ItemID)
+        self.assertEqual(currentItemChanges, [])
+        # The current item is removed during batch processing
+        comboBox.setCurrentItem(shNode.GetItemByDataNode(batchTestNode))
+        self.assertEqual(comboBox.currentNode(), batchTestNode)
+        del currentItemChanges[:]
+        slicer.mrmlScene.StartState(slicer.vtkMRMLScene.BatchProcessState)
+        slicer.mrmlScene.RemoveNode(batchTestNode)
+        slicer.mrmlScene.EndState(slicer.vtkMRMLScene.BatchProcessState)
+        slicer.app.processEvents()
+        self.assertEqual(comboBox.currentItem(), 0)
+        self.assertEqual(currentItemChanges, [0])
+
     # ------------------------------------------------------------------------------
     # Utility functions
 

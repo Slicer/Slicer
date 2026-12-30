@@ -59,6 +59,8 @@ class Q_SLICER_MODULE_SUBJECTHIERARCHY_WIDGETS_EXPORT qMRMLSubjectHierarchyCombo
   Q_PROPERTY(bool alignPopupVertically READ alignPopupVertically WRITE setAlignPopupVertically)
   /// This property controls whether an extra item is added before any subject hierarchy item under
   /// the scene item for indicating 'None' selection.
+  /// If enabled then 'None' becomes the current item when the current item is removed (if not enabled
+  /// then one of the remaining items becomes the current item), the same way as in qMRMLNodeComboBox.
   Q_PROPERTY(bool noneEnabled READ noneEnabled WRITE setNoneEnabled)
   /// This property controls the name that is displayed for the None item.
   /// "None" by default.

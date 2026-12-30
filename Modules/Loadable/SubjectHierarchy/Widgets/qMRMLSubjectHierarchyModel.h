@@ -195,6 +195,13 @@ signals:
   void subjectHierarchyAboutToBeUpdated();
   /// This signal is sent after the whole subject hierarchy is updated
   void subjectHierarchyUpdated();
+  /// This signal is sent when items are about to be moved to another parent or position in the model.
+  /// Items are moved by removing and then adding them again, therefore selection of these items is lost.
+  /// Views can use this signal and subjectHierarchyItemsMoved to preserve the selection.
+  void subjectHierarchyItemsAboutToBeMoved();
+  /// This signal is sent after moving of items in the model is completed.
+  /// \sa subjectHierarchyItemsAboutToBeMoved
+  void subjectHierarchyItemsMoved();
   /// Signal requesting expanding of the subject hierarchy tree item belonging to an item
   void requestExpandItem(vtkIdType itemID);
   /// Signal requesting collapsing of the subject hierarchy tree item belonging to an item
