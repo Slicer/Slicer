@@ -1669,6 +1669,20 @@ void qMRMLSubjectHierarchyModel::onSubjectHierarchyItemRemoved(vtkIdType removed
       // it can happen if the scene is not set yet
       continue;
     }
+    // Mark the reparented items (the orphan and its children) in the cache as items that are in the model
+    // (with unknown index). Their cache entries may have been removed while they were not in the model
+    // and without a cache entry they would not be found in the model.
+    QList<QStandardItem*> reparentedItems;
+    reparentedItems << orphan;
+    for (int reparentedItemIndex = 0; reparentedItemIndex < reparentedItems.size(); ++reparentedItemIndex)
+    {
+      QStandardItem* reparentedItem = reparentedItems[reparentedItemIndex];
+      d->RowCache[this->subjectHierarchyItemFromItem(reparentedItem)] = QModelIndex();
+      for (int childRow = 0; childRow < reparentedItem->rowCount(); ++childRow)
+      {
+        reparentedItems << reparentedItem->child(childRow);
+      }
+    }
     newParentItem->insertRow(newIndex, orphans);
   }
   d->Orphans.clear();
