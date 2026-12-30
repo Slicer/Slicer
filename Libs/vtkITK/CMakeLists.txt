@@ -36,7 +36,6 @@ endif()
 # ITK
 #
 set(${PROJECT_NAME}_ITK_COMPONENTS
-  GrowCut
   ITKAnisotropicSmoothing
   ITKCommon
   ITKConnectedComponents
@@ -55,6 +54,22 @@ set(${PROJECT_NAME}_ITK_COMPONENTS
   ITKVTK
   ITKZLIB
   )
+
+find_package(ITK 5.0 REQUIRED)
+foreach(_mod IN ITEMS GrowCut MorphologicalContourInterpolation)
+  if("${_mod}" IN_LIST ITK_MODULES_ENABLED)
+    set(HAVE_ITK_${_mod} TRUE)
+  elseif(Slicer_USE_SYSTEM_ITK)
+    set(HAVE_ITK_${_mod} FALSE)
+    message(WARNING "vtkITK: optional ITK remote module '${_mod}' not found in system ITK; disabling dependent classes.")
+  else()
+    message(FATAL_ERROR "vtkITK: required ITK remote module '${_mod}' not found in ITK.")
+  endif()
+endforeach()
+if(HAVE_ITK_GrowCut)
+  list(APPEND ${PROJECT_NAME}_ITK_COMPONENTS GrowCut)
+endif()
+
 find_package(ITK 5.0 COMPONENTS ${${PROJECT_NAME}_ITK_COMPONENTS} REQUIRED)
 if(ITK_VERSION VERSION_GREATER_EQUAL "5.3")
   foreach(factory_uc IN ITEMS "IMAGEIO" "MESHIO" "TRANSFORMIO")
@@ -101,6 +116,12 @@ if(NOT DEFINED ${PROJECT_NAME}_INSTALL_NO_DEVELOPMENT)
 endif()
 if(NOT ${PROJECT_NAME}_INSTALL_NO_DEVELOPMENT)
   file(GLOB headers "${CMAKE_CURRENT_SOURCE_DIR}/*.(h|hxx)")
+  if(DEFINED HAVE_ITK_GrowCut AND NOT HAVE_ITK_GrowCut)
+    list(REMOVE_ITEM headers "${CMAKE_CURRENT_SOURCE_DIR}/vtkITKGrowCut.h")
+  endif()
+  if(DEFINED HAVE_ITK_MorphologicalContourInterpolation AND NOT HAVE_ITK_MorphologicalContourInterpolation)
+    list(REMOVE_ITEM headers "${CMAKE_CURRENT_SOURCE_DIR}/vtkITKMorphologicalContourInterpolator.h")
+  endif()
   install(
     FILES ${headers} ${CMAKE_CURRENT_BINARY_DIR}/${configure_header_file}
     DESTINATION include/${PROJECT_NAME} COMPONENT Development)
@@ -121,17 +142,23 @@ set(vtkITK_SRCS
   vtkITKImageToImageFilter.h
   vtkITKImageToImageFilterFF.h
   vtkITKGradientAnisotropicDiffusionImageFilter.cxx
-  vtkITKGrowCut.cxx
   vtkITKDistanceTransform.cxx
   vtkITKLabelShapeStatistics.cxx
   vtkITKLevelTracingImageFilter.cxx
   vtkITKLevelTracing3DImageFilter.cxx
   vtkITKIslandMath.cxx
   vtkITKImageMargin.cxx
-  vtkITKMorphologicalContourInterpolator.cxx
   vtkITKImageSequenceReader.cxx
   vtkITKImageSequenceWriter.cxx
   )
+
+if(NOT DEFINED HAVE_ITK_GrowCut OR HAVE_ITK_GrowCut)
+  list(APPEND vtkITK_SRCS vtkITKGrowCut.cxx)
+endif()
+
+if(NOT DEFINED HAVE_ITK_MorphologicalContourInterpolation OR HAVE_ITK_MorphologicalContourInterpolation)
+  list(APPEND vtkITK_SRCS vtkITKMorphologicalContourInterpolator.cxx)
+endif()
 
 # these types are never instantiated, so they don't
 # get included in the vtkITK lib file (hence they

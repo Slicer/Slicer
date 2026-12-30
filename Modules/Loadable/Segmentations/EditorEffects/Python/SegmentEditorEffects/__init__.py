@@ -40,12 +40,25 @@ def registerEffects():
     import SegmentEditorEffects
     import traceback
     import logging
+    import vtkITK
 
     effectsPath = SegmentEditorEffects.__path__[0].replace("\\", "/")
 
     import qSlicerSegmentationsEditorEffectsPythonQt as qSlicerSegmentationsEditorEffects
 
+    requiredVtkITKClasses = {
+        "SegmentEditorFillBetweenSlicesEffect": "vtkITKMorphologicalContourInterpolator",
+        "SegmentEditorGrowFromSeedsEffect": "vtkITKGrowCut",
+    }
+
     for editorEffectName in SegmentEditorEffects.editorEffectNames:
+        requiredClass = requiredVtkITKClasses.get(editorEffectName)
+        if requiredClass and not hasattr(vtkITK, requiredClass):
+            logging.warning(
+                f"Skipping Segment Editor effect '{editorEffectName}' because "
+                f"vtkITK.{requiredClass} is not available (ITK remote module not built).",
+            )
+            continue
         try:
             instance = qSlicerSegmentationsEditorEffects.qSlicerSegmentEditorScriptedEffect(None)
             effectFilename = effectsPath + "/" + editorEffectName + ".py"
