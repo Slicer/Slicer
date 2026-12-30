@@ -66,6 +66,7 @@ set(TEST_SOURCES
   qMRMLNodeComboBoxTest7.cxx
   qMRMLNodeComboBoxTest8.cxx
   qMRMLNodeComboBoxTest9.cxx
+  qMRMLNodeComboBoxTest10.cxx
   qMRMLNodeComboBoxLazyUpdateTest1.cxx
   qMRMLNodeFactoryTest1.cxx
   qMRMLPlotViewTest1.cxx
@@ -216,6 +217,7 @@ simple_test( qMRMLNodeComboBoxTest6 )
 simple_test( qMRMLNodeComboBoxTest7 )
 simple_test( qMRMLNodeComboBoxTest8 )
 simple_test( qMRMLNodeComboBoxTest9 )
+simple_test( qMRMLNodeComboBoxTest10 )
 simple_test( qMRMLNodeComboBoxLazyUpdateTest1 )
 simple_test( qMRMLNodeFactoryTest1 )
 simple_test( qMRMLPlotViewTest1 )

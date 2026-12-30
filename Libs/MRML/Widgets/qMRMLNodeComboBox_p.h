@@ -71,6 +71,9 @@ public:
   void updateActionItems(bool resetRootIndex = true);
   void updateDelegate(bool force = false);
 
+  // Must be called before rows are inserted into or removed from the model.
+  void beginModelRowsChange();
+
   bool hasPostItem(const QString& name) const;
 
   static void onMRMLSceneEvent(vtkObject* vtk_obj, unsigned long event, void* client_data, void* call_data);
@@ -94,6 +97,12 @@ public:
   QString NoneDisplay;
   bool AutoDefaultText;
   bool SceneSwitchingInProgress{ false };
+  // True while rows are inserted into or removed from the model. During this time, current index change
+  // is only notified if the current node is different from the last notified node.
+  bool ModelRowsChangeInProgress{ false };
+  // Only used for comparison, it must not be dereferenced.
+  vtkMRMLNode* LastNotifiedCurrentNode{ nullptr };
+  QMetaObject::Connection RowsAboutToBeInsertedConnection;
 
   // Store requested node or ID if setCurrentNode(ID) is called before a scene was set.
   QString RequestedNodeID;
