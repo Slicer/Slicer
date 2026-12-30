@@ -43,6 +43,16 @@ void vtkMRMLLayerDMWidgetEventTranslationNode::PrintSelf(ostream& os, vtkIndent 
 }
 
 //-----------------------------------------------------------------------------
+void vtkMRMLLayerDMWidgetEventTranslationNode::Reset(vtkMRMLNode* defaultNode)
+{
+  if (this->GetSingletonTag() != nullptr)
+  {
+    return;
+  }
+  this->Superclass::Reset(defaultNode);
+}
+
+//-----------------------------------------------------------------------------
 void vtkMRMLLayerDMWidgetEventTranslationNode::CopyContent(vtkMRMLNode* anode, bool deepCopy /*=true*/)
 {
   MRMLNodeModifyBlocker blocker(this);
