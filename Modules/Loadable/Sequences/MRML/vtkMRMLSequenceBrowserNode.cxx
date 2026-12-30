@@ -1161,7 +1161,13 @@ void vtkMRMLSequenceBrowserNode::SaveProxyNodesState()
     vtkMRMLSequenceNode* currSequenceNode = (*it);
     if (this->GetRecording(currSequenceNode))
     {
-      currSequenceNode->SetDataNodeAtValue(this->GetProxyNode(currSequenceNode), currTime.str().c_str());
+      vtkMRMLNode* proxyNode = this->GetProxyNode(currSequenceNode);
+      if (!proxyNode)
+      {
+        // There is nothing to record (for example, the proxy node was deleted while playback was disabled)
+        continue;
+      }
+      currSequenceNode->SetDataNodeAtValue(proxyNode, currTime.str().c_str());
       snapshotAdded = true;
     }
   }
