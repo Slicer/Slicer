@@ -1991,7 +1991,13 @@ void qMRMLSubjectHierarchyModel::onItemChanged(QStandardItem* item)
     return;
   }
 
-  this->updateSubjectHierarchyItemFromItem(this->subjectHierarchyItemFromItem(item), item);
+  vtkIdType itemID = this->subjectHierarchyItemFromItem(item);
+  if (itemID == vtkMRMLSubjectHierarchyNode::INVALID_ITEM_ID)
+  {
+    // The item does not belong to a subject hierarchy item (for example, it is the None item)
+    return;
+  }
+  this->updateSubjectHierarchyItemFromItem(itemID, item);
 }
 
 //------------------------------------------------------------------------------
