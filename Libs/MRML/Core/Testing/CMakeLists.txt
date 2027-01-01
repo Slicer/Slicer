@@ -113,6 +113,7 @@ create_test_sourcelist(Tests ${KIT}CxxTests.cxx
   vtkMRMLVolumeNodeEventsTest.cxx
   vtkMRMLVolumeNodeTest1.cxx
   vtkMRMLdGEMRICProceduralColorNodeTest1.cxx
+  vtkArchiveNonAsciiFileNameTest.cxx
   vtkArchiveTest1.cxx
   vtkCodedEntryTest1.cxx
   vtkObserverManagerTest1.cxx
@@ -254,6 +255,7 @@ simple_test( vtkMRMLVolumeDisplayNodeTest1 )
 simple_test( vtkMRMLVolumeHeaderlessStorageNodeTest1 )
 simple_test( vtkMRMLVolumeNodeEventsTest )
 simple_test( vtkMRMLVolumeNodeTest1 )
+simple_test( vtkArchiveNonAsciiFileNameTest ${TEMP} )
 simple_test( vtkArchiveTest1 DATA{${INPUT}/vol.zip} )
 simple_test( vtkCodedEntryTest1 )
 simple_test( vtkObserverManagerTest1 )
