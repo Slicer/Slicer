@@ -52,7 +52,7 @@ The following keyboard shortcuts are active when you are in the Segment Editor m
 This table displays the list of all segments.
 
 Table columns:
-- **Visibility** (eye icon): Toggle segment's visibility. To customize visualization: either open the slice view controls (click on push-pint and double-arrow icons at the top of a slice viewer) or go to Segmentations module.
+- **Visibility** (eye icon): Toggle a segment's visibility. Click the eye icon in the column header to hide all segments shown in the table, or show them if they are all hidden. Segments filtered out of the table are not affected. To customize visualization: either open the slice view controls (click on push-pint and double-arrow icons at the top of a slice viewer) or go to Segmentations module.
 - **Color swatch**: set color and assign segment to standardized terminology.
 - **State** (flag icon): This column can be used for setting the editing status of each segment that can be used for filtering the table or mark segments for further processing.
   - `Not started`: default starting state, indicates that editing has not happened yet.
