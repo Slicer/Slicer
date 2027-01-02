@@ -40,6 +40,7 @@ if(BUILD_TESTING)
   set(KIT_TEST_SRCS
     qSlicerAbstractModuleTest1.cxx
     qSlicerAbstractModuleWidgetTest1.cxx
+    qSlicerApplicationNotifyTest.cxx
     qSlicerApplicationTest1.cxx
     qSlicerDataDialogTest1.cxx
     qSlicerDirectoryListViewTest1.cxx
@@ -88,6 +89,7 @@ if(BUILD_TESTING)
   # Add Tests
   #
 
+  simple_test( qSlicerApplicationNotifyTest )
   simple_test( qSlicerApplicationTest1 )
   simple_test( qSlicerAbstractModuleTest1 )
   simple_test( qSlicerAbstractModuleWidgetTest1 )
