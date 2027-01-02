@@ -38,7 +38,7 @@ if((NOT DEFINED LibFFI_INCLUDE_DIR
 
   ExternalProject_SetIfNotDefined(
     Slicer_${proj}_GIT_TAG
-    "a3ec6a252449655307dceed94b07bbb10209c6f6" # libffi-cmake-buildsystem-v3.8.3-2026-12-04-0051b11
+    "151fc619f9b3e7af0e8f3c220d9cb6192a652ed1" # libffi-cmake-buildsystem-v3.8.3-2026-12-04-0051b11
     QUIET
     )
 
