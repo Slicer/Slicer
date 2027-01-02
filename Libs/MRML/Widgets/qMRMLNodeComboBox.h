@@ -46,6 +46,9 @@ class vtkMRMLScene;
 /// except if \a showHidden is true.
 /// Sometimes, having no current node can be a valid choice, \a noneEnabled
 /// allows the user to select or not "None" as the current node.
+/// If \a noneEnabled is true then "None" becomes the current node when the current node is removed from the scene
+/// (or it is no longer displayed in the combobox). If \a noneEnabled is false then one of the remaining nodes
+/// becomes the current node.
 /// qMRMLNodeComboBox is disabled (grayed out) until a valid scene (not null)
 /// is provided via setMRMLScene(). Setting the scene can be done from the
 /// designer by connecting a mrmlSceneChanged(vtkMRMLScene*) signal with the

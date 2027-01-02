@@ -389,6 +389,17 @@ protected slots:
   /// Updates subject hierarchy item expanded property when item is collapsed
   virtual void onItemCollapsed(const QModelIndex& collapsedItemIndex);
 
+  /// If the None item is enabled then it makes sure that the None item becomes the current item
+  /// (instead of one of the remaining items) when the current item is removed.
+  void rowsAboutToBeRemoved(const QModelIndex& parent, int start, int end) override;
+
+  /// Suspend processing of selection changes while items are moved in the model.
+  /// Moved items are temporarily removed from the model, which makes them deselected.
+  void onSubjectHierarchyItemsAboutToBeMoved();
+  /// Restore the selection after items are moved in the model. Selection change is only processed
+  /// (and corresponding signals are only emitted) if the selected items are not the same as before the move.
+  void onSubjectHierarchyItemsMoved();
+
   /// Update root item to restore view
   /// (e.g. after tree was updated in the model from the subject hierarchy)
   virtual void updateRootItem();

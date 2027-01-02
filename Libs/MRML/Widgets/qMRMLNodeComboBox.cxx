@@ -155,6 +155,15 @@ void qMRMLNodeComboBoxPrivate::setModel(QAbstractItemModel* model)
   {
     this->ComboBox->setModel(model);
   }
+  // Connect after the model is set in the combobox (and remove any previous connections), to make sure that
+  // the combobox is notified about model changes first.
+  q->disconnect(model, SIGNAL(rowsInserted(QModelIndex, int, int)), q, SLOT(emitNodesAdded(QModelIndex, int, int)));
+  q->disconnect(model, SIGNAL(rowsAboutToBeRemoved(QModelIndex, int, int)), q, SLOT(emitNodesAboutToBeRemoved(QModelIndex, int, int)));
+  q->disconnect(model, SIGNAL(rowsRemoved(QModelIndex, int, int)), q, SLOT(refreshIfCurrentNodeHidden()));
+  q->disconnect(model, SIGNAL(modelReset()), q, SLOT(refreshIfCurrentNodeHidden()));
+  q->disconnect(model, SIGNAL(layoutChanged()), q, SLOT(refreshIfCurrentNodeHidden()));
+  QObject::disconnect(this->RowsAboutToBeInsertedConnection);
+  this->RowsAboutToBeInsertedConnection = QObject::connect(model, &QAbstractItemModel::rowsAboutToBeInserted, q, [this]() { this->beginModelRowsChange(); });
   q->connect(model, SIGNAL(rowsInserted(QModelIndex, int, int)), q, SLOT(emitNodesAdded(QModelIndex, int, int)));
   q->connect(model, SIGNAL(rowsAboutToBeRemoved(QModelIndex, int, int)), q, SLOT(emitNodesAboutToBeRemoved(QModelIndex, int, int)));
   q->connect(model, SIGNAL(rowsRemoved(QModelIndex, int, int)), q, SLOT(refreshIfCurrentNodeHidden()));
@@ -716,6 +725,14 @@ QString qMRMLNodeComboBox::getNameFromDialog(const QString& dialogTitle, const Q
 }
 
 // --------------------------------------------------------------------------
+void qMRMLNodeComboBoxPrivate::beginModelRowsChange()
+{
+  Q_Q(qMRMLNodeComboBox);
+  this->ModelRowsChangeInProgress = true;
+  this->LastNotifiedCurrentNode = q->currentNode();
+}
+
+// --------------------------------------------------------------------------
 void qMRMLNodeComboBox::emitCurrentNodeChanged()
 {
   Q_D(qMRMLNodeComboBox);
@@ -725,6 +742,12 @@ void qMRMLNodeComboBox::emitCurrentNodeChanged()
   }
   int currentIndex = d->ComboBox->currentIndex();
   vtkMRMLNode* node = d->mrmlNode(currentIndex);
+  if (d->ModelRowsChangeInProgress && node == d->LastNotifiedCurrentNode)
+  {
+    // QComboBox notifies about current index change when rows are inserted or removed above the current item
+    // and when the removed current item is replaced by None, but the current node has not changed.
+    return;
+  }
   if (!node && ((!d->NoneEnabled && currentIndex != -1) || (d->NoneEnabled && currentIndex != 0)))
   {
     // we only set the current node if the new selected is different
@@ -737,6 +760,7 @@ void qMRMLNodeComboBox::emitCurrentNodeChanged()
   }
   else
   {
+    d->LastNotifiedCurrentNode = node;
     emit currentNodeChanged(node);
     emit currentNodeChanged(node != nullptr);
     emit currentNodeIDChanged(node ? node->GetID() : "");
@@ -1219,9 +1243,10 @@ void qMRMLNodeComboBox::emitNodesAdded(const QModelIndex& parent, int start, int
 {
   Q_D(qMRMLNodeComboBox);
   Q_ASSERT(this->model());
+  d->ModelRowsChangeInProgress = false;
   for (int i = start; i <= end; ++i)
   {
-    vtkMRMLNode* node = d->mrmlNodeFromIndex(this->model()->index(start, 0, parent));
+    vtkMRMLNode* node = d->mrmlNodeFromIndex(this->model()->index(i, 0, parent));
     if (node)
     {
       emit nodeAdded(node);
@@ -1234,13 +1259,38 @@ void qMRMLNodeComboBox::emitNodesAboutToBeRemoved(const QModelIndex& parent, int
 {
   Q_D(qMRMLNodeComboBox);
   Q_ASSERT(this->model());
+  d->beginModelRowsChange();
+
+  // Check if the current node is among the removed nodes (or it is a child of a removed node)
+  bool currentNodeRemoved = false;
+  if (d->NoneEnabled)
+  {
+    const QString currentNodeID = this->currentNodeID();
+    if (!currentNodeID.isEmpty())
+    {
+      QModelIndexList currentNodeIndexes = d->indexesFromMRMLNodeID(currentNodeID);
+      QModelIndex index = currentNodeIndexes.isEmpty() ? QModelIndex() : currentNodeIndexes[0];
+      while (index.isValid() && index.parent() != parent)
+      {
+        index = index.parent();
+      }
+      currentNodeRemoved = index.isValid() && index.row() >= start && index.row() <= end;
+    }
+  }
+
   for (int i = start; i <= end; ++i)
   {
-    vtkMRMLNode* node = d->mrmlNodeFromIndex(this->model()->index(start, 0, parent));
+    vtkMRMLNode* node = d->mrmlNodeFromIndex(this->model()->index(i, 0, parent));
     if (node)
     {
       emit nodeAboutToBeRemoved(node);
     }
+  }
+
+  if (currentNodeRemoved)
+  {
+    // Select None before the current node is removed, to prevent QComboBox from silently selecting another node.
+    this->setCurrentNode(nullptr);
   }
 }
 
@@ -1251,6 +1301,8 @@ void qMRMLNodeComboBox::refreshIfCurrentNodeHidden()
   /// (qMRMLSortFilterProxyModel) because of a changed property.
   /// If the node is the current node, we need to unselect it because it is
   /// not a valid current node anymore.
+  Q_D(qMRMLNodeComboBox);
+  d->ModelRowsChangeInProgress = false;
   vtkMRMLNode* node = this->currentNode();
   if (!node)
   {

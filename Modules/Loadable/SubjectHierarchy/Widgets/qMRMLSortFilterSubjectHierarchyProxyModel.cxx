@@ -1185,14 +1185,15 @@ Qt::ItemFlags qMRMLSortFilterSubjectHierarchyProxyModel::flags(const QModelIndex
     return Qt::ItemIsEnabled | Qt::ItemIsSelectable;
   }
 
-  bool isSelectable = (this->filterAcceptsItem(itemID) == Accept);
   qMRMLSubjectHierarchyModel* sceneModel = qobject_cast<qMRMLSubjectHierarchyModel*>(this->sourceModel());
   QStandardItem* item = sceneModel->itemFromSubjectHierarchyItem(itemID, index.column());
   if (!item)
   {
+    // The item is not in the model anymore (for example, it is being removed when the model is rebuilt)
     return Qt::ItemFlags();
   }
 
+  bool isSelectable = (this->filterAcceptsItem(itemID) == Accept);
   if (isSelectable)
   {
     return item->flags() | Qt::ItemIsSelectable;

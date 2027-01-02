@@ -20,6 +20,9 @@
 
 ==============================================================================*/
 
+// STD includes
+#include <algorithm>
+
 // Qt includes
 #include <QAction>
 #include <QActionGroup>
@@ -156,6 +159,14 @@ public:
 
   /// List of selected items to restore at the end of batch processing (the whole tree is rebuilt and selection is lost)
   QList<vtkIdType> SelectedItemsToRestore;
+  /// Selection changes are not processed until the selection is restored at the end of batch processing
+  bool SelectionRestorePending{ false };
+
+  /// Selection changes are not processed while items are moved in the model
+  bool SelectionChangeSuspended{ false };
+
+  /// Get selected items from the selection model
+  QList<vtkIdType> selectedItemsFromSelectionModel();
 
   /// Cached list of highlighted items to speed up clearing highlight after new selection
   QList<vtkIdType> HighlightedItems;
@@ -209,6 +220,8 @@ void qMRMLSubjectHierarchyTreeViewPrivate::init()
   QObject::connect(this->Model, SIGNAL(requestCollapseItem(vtkIdType)), q, SLOT(collapseItem(vtkIdType)));
   QObject::connect(this->Model, SIGNAL(requestSelectItems(QList<vtkIdType>)), q, SLOT(setCurrentItems(QList<vtkIdType>)));
   QObject::connect(this->Model, SIGNAL(subjectHierarchyUpdated()), q, SLOT(updateRootItem()));
+  QObject::connect(this->Model, SIGNAL(subjectHierarchyItemsAboutToBeMoved()), q, SLOT(onSubjectHierarchyItemsAboutToBeMoved()));
+  QObject::connect(this->Model, SIGNAL(subjectHierarchyItemsMoved()), q, SLOT(onSubjectHierarchyItemsMoved()));
 
   this->SortFilterModel = new qMRMLSortFilterSubjectHierarchyProxyModel(q);
   q->QTreeView::setModel(this->SortFilterModel);
@@ -927,6 +940,7 @@ void qMRMLSubjectHierarchyTreeView::setMRMLScene(vtkMRMLScene* scene)
   {
     return;
   }
+  d->SelectionRestorePending = false;
 
   this->setSubjectHierarchyNode(scene ? vtkMRMLSubjectHierarchyNode::GetSubjectHierarchyNode(scene) : nullptr);
 
@@ -1710,19 +1724,11 @@ void qMRMLSubjectHierarchyTreeView::keyPressEvent(QKeyEvent* e)
 }
 
 //------------------------------------------------------------------------------
-void qMRMLSubjectHierarchyTreeView::onSelectionChanged(const QItemSelection& selected, const QItemSelection& deselected)
+QList<vtkIdType> qMRMLSubjectHierarchyTreeViewPrivate::selectedItemsFromSelectionModel()
 {
-  Q_UNUSED(selected);
-  Q_UNUSED(deselected);
-  Q_D(qMRMLSubjectHierarchyTreeView);
-  if (!d->SortFilterModel || !d->SubjectHierarchyNode || this->mrmlScene()->IsBatchProcessing())
-  {
-    return;
-  }
-
-  // Collect selected subject hierarchy items
+  Q_Q(qMRMLSubjectHierarchyTreeView);
   QList<vtkIdType> selectedShItems;
-  QList<QModelIndex> selectedIndices = this->selectedIndexes();
+  QList<QModelIndex> selectedIndices = q->selectedIndexes();
   for (const QModelIndex& index : selectedIndices)
   {
     // Only consider the first column to avoid duplicates
@@ -1730,7 +1736,7 @@ void qMRMLSubjectHierarchyTreeView::onSelectionChanged(const QItemSelection& sel
     {
       continue;
     }
-    vtkIdType itemID = this->sortFilterProxyModel()->subjectHierarchyItemFromIndex(index);
+    vtkIdType itemID = this->SortFilterModel->subjectHierarchyItemFromIndex(index);
     selectedShItems << itemID;
   }
   // Make sure None selection is not mixed with valid item selection
@@ -1742,14 +1748,96 @@ void qMRMLSubjectHierarchyTreeView::onSelectionChanged(const QItemSelection& sel
   // If no item was selected, then the scene is considered to be selected unless None item is enabled
   if (selectedShItems.count() == 0)
   {
-    if (!this->noneEnabled())
+    if (!q->noneEnabled())
     {
-      selectedShItems << d->SubjectHierarchyNode->GetSceneItemID();
+      selectedShItems << this->SubjectHierarchyNode->GetSceneItemID();
     }
     else
     {
       selectedShItems << vtkMRMLSubjectHierarchyNode::INVALID_ITEM_ID;
     }
+  }
+  return selectedShItems;
+}
+
+//------------------------------------------------------------------------------
+void qMRMLSubjectHierarchyTreeView::onSubjectHierarchyItemsAboutToBeMoved()
+{
+  Q_D(qMRMLSubjectHierarchyTreeView);
+  d->SelectionChangeSuspended = true;
+}
+
+//------------------------------------------------------------------------------
+void qMRMLSubjectHierarchyTreeView::onSubjectHierarchyItemsMoved()
+{
+  Q_D(qMRMLSubjectHierarchyTreeView);
+  if (!d->SelectionChangeSuspended)
+  {
+    return;
+  }
+  if (d->SortFilterModel && d->SubjectHierarchyNode && !this->mrmlScene()->IsBatchProcessing())
+  {
+    // Select those items again that were selected before the move and are still in the tree.
+    // Selection changes are still suspended, therefore no signals are emitted.
+    QList<vtkIdType> itemsToSelect;
+    for (const vtkIdType& itemID : d->SelectedItems)
+    {
+      if (itemID != vtkMRMLSubjectHierarchyNode::INVALID_ITEM_ID && itemID != d->SubjectHierarchyNode->GetSceneItemID() //
+          && d->SortFilterModel->indexFromSubjectHierarchyItem(itemID).isValid())
+      {
+        itemsToSelect << itemID;
+      }
+    }
+    if (!itemsToSelect.isEmpty())
+    {
+      this->setCurrentItems(itemsToSelect);
+    }
+  }
+  d->SelectionChangeSuspended = false;
+
+  // Process the selection change only if the selection is not the same as before the move
+  if (!d->SortFilterModel || !d->SubjectHierarchyNode)
+  {
+    return;
+  }
+  QList<vtkIdType> selectedItems = d->selectedItemsFromSelectionModel();
+  QList<vtkIdType> previouslySelectedItems = d->SelectedItems;
+  std::sort(selectedItems.begin(), selectedItems.end());
+  std::sort(previouslySelectedItems.begin(), previouslySelectedItems.end());
+  if (selectedItems != previouslySelectedItems)
+  {
+    this->onSelectionChanged(QItemSelection(), QItemSelection());
+  }
+  else if (this->currentItem() != vtkMRMLSubjectHierarchyNode::INVALID_ITEM_ID)
+  {
+    // The current item is not changed, but it may have been moved (for example, it may have a new parent)
+    emit currentItemModified(this->currentItem());
+  }
+}
+
+//------------------------------------------------------------------------------
+void qMRMLSubjectHierarchyTreeView::onSelectionChanged(const QItemSelection& selected, const QItemSelection& deselected)
+{
+  Q_UNUSED(selected);
+  Q_UNUSED(deselected);
+  Q_D(qMRMLSubjectHierarchyTreeView);
+  if (!d->SortFilterModel || !d->SubjectHierarchyNode || this->mrmlScene()->IsBatchProcessing())
+  {
+    return;
+  }
+  if (d->SelectionChangeSuspended || d->SelectionRestorePending)
+  {
+    // Items are being moved in the model or the model is rebuilt after batch processing,
+    // selection will be restored when it is completed
+    return;
+  }
+
+  // Collect selected subject hierarchy items
+  QList<vtkIdType> selectedShItems = d->selectedItemsFromSelectionModel();
+  if (selectedShItems == d->SelectedItems)
+  {
+    // Selection ranges may change without changing the selected items (for example, when another row is removed)
+    return;
   }
 
   // Set current item(s) to plugin handler
@@ -2353,6 +2441,26 @@ void qMRMLSubjectHierarchyTreeView::disablePlugin(QString plugin)
   d->PluginBlockList << plugin;
 }
 
+//------------------------------------------------------------------------------
+void qMRMLSubjectHierarchyTreeView::rowsAboutToBeRemoved(const QModelIndex& parent, int start, int end)
+{
+  if (this->noneEnabled())
+  {
+    // Reset the current item if it is removed, to prevent the view from silently selecting another item.
+    // The selection becomes empty, which means that the None item is selected.
+    QModelIndex index = this->selectionModel() ? this->selectionModel()->currentIndex() : QModelIndex();
+    while (index.isValid() && index.parent() != parent)
+    {
+      index = index.parent();
+    }
+    if (index.isValid() && index.row() >= start && index.row() <= end)
+    {
+      this->selectionModel()->setCurrentIndex(QModelIndex(), QItemSelectionModel::NoUpdate);
+    }
+  }
+  this->Superclass::rowsAboutToBeRemoved(parent, start, end);
+}
+
 //-----------------------------------------------------------------------------
 vtkIdType qMRMLSubjectHierarchyTreeView::firstSelectedSubjectHierarchyItemInBranch(vtkIdType itemID)
 {
@@ -2495,6 +2603,7 @@ void qMRMLSubjectHierarchyTreeView::onMRMLSceneStartClose(vtkObject* sceneObject
 
   // Do not restore selection after closing the scene
   d->SelectedItemsToRestore.clear();
+  d->SelectionRestorePending = false;
 }
 
 //-----------------------------------------------------------------------------
@@ -2527,6 +2636,7 @@ void qMRMLSubjectHierarchyTreeView::onMRMLSceneStartBatchProcess(vtkObject* scen
 
   Q_D(qMRMLSubjectHierarchyTreeView);
   d->SelectedItemsToRestore = d->SelectedItems;
+  d->SelectionRestorePending = true;
 }
 
 //-----------------------------------------------------------------------------
@@ -2544,6 +2654,12 @@ void qMRMLSubjectHierarchyTreeView::onMRMLSceneEndBatchProcess(vtkObject* sceneO
   {
     this->setCurrentItems(d->SelectedItemsToRestore);
     d->SelectedItemsToRestore.clear();
+  }
+  if (d->SelectionRestorePending)
+  {
+    // Process the selection change now (it is only notified if the selected items are not the same as before batch processing)
+    d->SelectionRestorePending = false;
+    this->onSelectionChanged(QItemSelection(), QItemSelection());
   }
 }
 
@@ -2818,9 +2934,11 @@ void qMRMLSubjectHierarchyTreeView::changeEvent(QEvent* e)
     case QEvent::PaletteChange:
     {
       d->updateColors();
-      QItemSelection selected;
-      QItemSelection deselected;
-      this->onSelectionChanged(selected, deselected);
+      // Update highlight colors
+      if (this->highlightReferencedItems() && d->SubjectHierarchyNode)
+      {
+        this->applyReferenceHighlightForItems(d->SelectedItems);
+      }
       break;
     }
     default: break;

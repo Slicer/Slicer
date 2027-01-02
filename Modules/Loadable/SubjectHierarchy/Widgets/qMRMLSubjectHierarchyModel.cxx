@@ -288,12 +288,34 @@ void qMRMLSubjectHierarchyModelPrivate::completePendingDragAndDropReverts(QMap<v
       if (parentItem != newParentItem || newIndex != draggedShItem->row())
       {
         // Reparent items
+        this->beginMoveItems();
         QList<QStandardItem*> children = parentItem->takeRow(draggedShItem->row());
         newParentItem->insertRow(newIndex, children);
+        this->endMoveItems();
       }
     }
 
     itemDragInfoIt = itemsDragInfo.erase(itemDragInfoIt);
+  }
+}
+
+//------------------------------------------------------------------------------
+void qMRMLSubjectHierarchyModelPrivate::beginMoveItems()
+{
+  Q_Q(qMRMLSubjectHierarchyModel);
+  if (this->MoveItemsDepth++ == 0)
+  {
+    emit q->subjectHierarchyItemsAboutToBeMoved();
+  }
+}
+
+//------------------------------------------------------------------------------
+void qMRMLSubjectHierarchyModelPrivate::endMoveItems()
+{
+  Q_Q(qMRMLSubjectHierarchyModel);
+  if (--this->MoveItemsDepth == 0)
+  {
+    emit q->subjectHierarchyItemsMoved();
   }
 }
 
@@ -1029,8 +1051,10 @@ void qMRMLSubjectHierarchyModel::updateItemFromSubjectHierarchyItem(QStandardIte
       if ((newParentItem != nullptr) && (parentItem != newParentItem || newIndex != item->row()))
       {
         // Reparent items
+        d->beginMoveItems();
         QList<QStandardItem*> children = parentItem->takeRow(item->row());
         newParentItem->insertRow(newIndex, children);
+        d->endMoveItems();
       }
     }
   }
@@ -1620,6 +1644,12 @@ void qMRMLSubjectHierarchyModel::onSubjectHierarchyItemAboutToBeRemoved(vtkIdTyp
   {
     QStandardItem* item = this->itemFromIndex(itemIndexes[0].sibling(itemIndexes[0].row(), 0));
     // The children may be lost if not reparented, we ensure they got reparented.
+    // They are added back to the model in onSubjectHierarchyItemRemoved.
+    if (item->rowCount() > 0 && !d->OrphanMoveInProgress)
+    {
+      d->OrphanMoveInProgress = true;
+      d->beginMoveItems();
+    }
     while (item->rowCount())
     {
       // Need to remove the children from the removed item because they would be automatically deleted in QStandardItemModel::removeRow()
@@ -1644,6 +1674,11 @@ void qMRMLSubjectHierarchyModel::onSubjectHierarchyItemRemoved(vtkIdType removed
   Q_UNUSED(removedItemID);
   if (d->MRMLScene->IsClosing() || d->MRMLScene->IsBatchProcessing())
   {
+    if (d->OrphanMoveInProgress)
+    {
+      d->OrphanMoveInProgress = false;
+      d->endMoveItems();
+    }
     return;
   }
   // The removed item may have had children, if they haven't been updated, they are likely to be lost
@@ -1669,9 +1704,28 @@ void qMRMLSubjectHierarchyModel::onSubjectHierarchyItemRemoved(vtkIdType removed
       // it can happen if the scene is not set yet
       continue;
     }
+    // Mark the reparented items (the orphan and its children) in the cache as items that are in the model
+    // (with unknown index). Their cache entries may have been removed while they were not in the model
+    // and without a cache entry they would not be found in the model.
+    QList<QStandardItem*> reparentedItems;
+    reparentedItems << orphan;
+    for (int reparentedItemIndex = 0; reparentedItemIndex < reparentedItems.size(); ++reparentedItemIndex)
+    {
+      QStandardItem* reparentedItem = reparentedItems[reparentedItemIndex];
+      d->RowCache[this->subjectHierarchyItemFromItem(reparentedItem)] = QModelIndex();
+      for (int childRow = 0; childRow < reparentedItem->rowCount(); ++childRow)
+      {
+        reparentedItems << reparentedItem->child(childRow);
+      }
+    }
     newParentItem->insertRow(newIndex, orphans);
   }
   d->Orphans.clear();
+  if (d->OrphanMoveInProgress)
+  {
+    d->OrphanMoveInProgress = false;
+    d->endMoveItems();
+  }
 }
 
 //------------------------------------------------------------------------------
@@ -1784,8 +1838,10 @@ void qMRMLSubjectHierarchyModel::onSubjectHierarchyItemChildrenReordered(vtkIdTy
     if (newParentItem != formerParentItem)
     {
       // Reparent item in model
+      d->beginMoveItems();
       QList<QStandardItem*> children = formerParentItem->takeRow(childItem->row());
       newParentItem->insertRow(qMin(positionInShNode, newParentItem->rowCount()), children);
+      d->endMoveItems();
     }
   }
 
@@ -1935,7 +1991,13 @@ void qMRMLSubjectHierarchyModel::onItemChanged(QStandardItem* item)
     return;
   }
 
-  this->updateSubjectHierarchyItemFromItem(this->subjectHierarchyItemFromItem(item), item);
+  vtkIdType itemID = this->subjectHierarchyItemFromItem(item);
+  if (itemID == vtkMRMLSubjectHierarchyNode::INVALID_ITEM_ID)
+  {
+    // The item does not belong to a subject hierarchy item (for example, it is the None item)
+    return;
+  }
+  this->updateSubjectHierarchyItemFromItem(itemID, item);
 }
 
 //------------------------------------------------------------------------------
