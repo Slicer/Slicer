@@ -51,6 +51,9 @@ public:
 
   void PrintSelf(ostream& os, vtkIndent indent) override;
 
+  /// Keep runtime event translations for singleton nodes when the scene clears.
+  void Reset(vtkMRMLNode* defaultNode) override;
+
   /// Copy node content (excludes basic data, such as name and node references).
   /// \sa vtkMRMLNode::CopyContent
   vtkMRMLCopyContentMacro(vtkMRMLLayerDMWidgetEventTranslationNode);

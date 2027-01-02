@@ -55,7 +55,7 @@ vtkMRMLLayerDMWidgetEventTranslationNode* vtkSlicerLayerDMLogic::GetWidgetEventT
     return {};
   }
 
-  return vtkMRMLLayerDMWidgetEventTranslationNode::SafeDownCast(scene->GetNodeByID(singletonId));
+  return vtkMRMLLayerDMWidgetEventTranslationNode::SafeDownCast(scene->GetSingletonNode(singletonId.c_str(), "vtkMRMLLayerDMWidgetEventTranslationNode"));
 }
 
 //-----------------------------------------------------------------------------
